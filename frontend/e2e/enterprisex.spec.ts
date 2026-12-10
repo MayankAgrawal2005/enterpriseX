@@ -36,7 +36,7 @@ for (const acc of ROLE_ACCOUNTS) {
 test('admin navigates core ERP modules and finance reports render balanced', async ({ page }) => {
   await page.goto('/login');
   await page.getByLabel('Email Address').fill('admin@enterprisex.com');
-  await page.getByLabel('Password').fill(DEMO_PASSWORD);
+  await page.locator('#password').fill(DEMO_PASSWORD);
   await page.getByRole('button', { name: 'Sign In' }).click();
   await page.waitForURL('**/dashboard');
 
