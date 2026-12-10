@@ -25,34 +25,83 @@ export async function createApprovalRequestForTransaction(
     requestId: string;
   }
 ) {
-  const rule = await tx.approvalRule.findFirst({
+  const matchingRules = await tx.approvalRule.findMany({
     where: {
       organizationId: params.organizationId,
       transactionType: params.transactionType,
       isActive: true,
       minAmountPaise: { lte: params.amountPaise },
-      OR: [{ maxAmountPaise: null }, { maxAmountPaise: { gte: params.amountPaise } }],
+      AND: [
+        { OR: [{ maxAmountPaise: null }, { maxAmountPaise: { gte: params.amountPaise } }] },
+        { OR: [{ branchId: null }, ...(params.branchId ? [{ branchId: params.branchId }] : [])] },
+        { OR: [{ departmentId: null }, ...(params.departmentId ? [{ departmentId: params.departmentId }] : [])] },
+      ],
     },
     include: { steps: { orderBy: { sequence: 'asc' } } },
-    orderBy: { minAmountPaise: 'desc' },
+    orderBy: [{ minAmountPaise: 'desc' }],
   });
 
-  const stepsToCreate =
-    rule && rule.steps.length > 0
-      ? rule.steps.map((s) => ({
-          sequence: s.sequence,
-          approverRole: s.approverRole,
-          specificUserId: s.specificUserId,
-          status: ApprovalStatus.PENDING,
-        }))
-      : [
-          {
-            sequence: 1,
-            approverRole: UserRole.DEPARTMENT_MANAGER,
-            specificUserId: null,
-            status: ApprovalStatus.PENDING,
-          },
-        ];
+  // Prefer most specific rule (branch + department match > single scope > org-wide)
+  matchingRules.sort((a, b) => {
+    const scoreA = (a.branchId ? 2 : 0) + (a.departmentId ? 1 : 0);
+    const scoreB = (b.branchId ? 2 : 0) + (b.departmentId ? 1 : 0);
+    if (scoreB !== scoreA) return scoreB - scoreA;
+    return b.minAmountPaise - a.minAmountPaise;
+  });
+
+  const rule = matchingRules[0];
+  if (!rule || rule.steps.length === 0) {
+    throw new AppError(
+      422,
+      ERROR_CODES.VALIDATION_ERROR,
+      'No active approval rule is configured for this transaction. Please contact your ERP Administrator.'
+    );
+  }
+
+  const stepsToCreate = rule.steps.map((s) => ({
+    sequence: s.sequence,
+    approverRole: s.approverRole,
+    specificUserId: s.specificUserId,
+    status: ApprovalStatus.PENDING,
+  }));
+
+  // Verify at least one eligible active approver exists for step 1 (excluding self)
+  const firstStep = stepsToCreate[0];
+  const candidateApprovers = await tx.user.findMany({
+    where: {
+      organizationId: params.organizationId,
+      ...(firstStep.specificUserId ? { id: firstStep.specificUserId } : { role: firstStep.approverRole }),
+      accountStatus: 'ACTIVE',
+      id: { not: params.requestedByUserId },
+    },
+    include: {
+      branchAccess: { select: { branchId: true } },
+      departmentAccess: { select: { departmentId: true } },
+    },
+  });
+
+  const eligibleApprovers = candidateApprovers.filter((u) => {
+    if (u.approvalLimitPaise !== null && params.amountPaise > u.approvalLimitPaise) return false;
+    if (params.branchId && u.branchAccess.length > 0 && !u.branchAccess.some((b) => b.branchId === params.branchId)) {
+      return false;
+    }
+    if (
+      params.departmentId &&
+      u.departmentAccess.length > 0 &&
+      !u.departmentAccess.some((d) => d.departmentId === params.departmentId)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  if (eligibleApprovers.length === 0) {
+    throw new AppError(
+      422,
+      ERROR_CODES.VALIDATION_ERROR,
+      'No eligible active approver with sufficient scope and approval limit is available for this transaction. Please contact your ERP Administrator.'
+    );
+  }
 
   const requestNumber = await nextDocumentNumber(
     tx,
@@ -81,18 +130,7 @@ export async function createApprovalRequestForTransaction(
   });
 
   // Notify eligible approvers
-  const firstStep = stepsToCreate[0];
-  const approvers = await tx.user.findMany({
-    where: {
-      organizationId: params.organizationId,
-      role: firstStep.approverRole,
-      accountStatus: 'ACTIVE',
-      id: { not: params.requestedByUserId },
-    },
-    select: { id: true },
-  });
-
-  for (const app of approvers) {
+  for (const app of eligibleApprovers) {
     await createNotification(tx, {
       organizationId: params.organizationId,
       userId: app.id,
@@ -160,6 +198,10 @@ export async function processApprovalDecision(
   const currentStep = reqRecord.steps.find((s) => s.sequence === reqRecord.currentSequence);
   if (!currentStep || currentStep.status !== ApprovalStatus.PENDING) {
     throw new AppError(409, ERROR_CODES.CONFLICT, 'No pending approval step found.');
+  }
+
+  if (currentStep.specificUserId && currentStep.specificUserId !== params.actorUserId) {
+    throw new AppError(403, ERROR_CODES.FORBIDDEN, 'This approval step is assigned to a specific approver.');
   }
 
   if (currentStep.approverRole !== params.actorRole && params.actorRole !== UserRole.ERP_ADMIN) {

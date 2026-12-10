@@ -109,7 +109,7 @@ inventoryRouter.post(
       const created = await prisma.$transaction(async (tx) => {
         const po = await tx.purchaseOrder.findFirst({
           where: { id: body.purchaseOrderId, organizationId: orgId },
-          include: { lines: true },
+          include: { lines: { include: { product: { include: { unit: true } } } } },
         });
         if (!po) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Purchase order not found.');
         assertWarehouseAccess(req.auth!, po.warehouseId);
@@ -125,6 +125,13 @@ inventoryRouter.post(
         const lineData = body.lines.map((l) => {
           const poLine = po.lines.find((pl) => pl.id === l.purchaseOrderLineId);
           if (!poLine) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'PO line not found.');
+          if (
+            poLine.product?.unit &&
+            !poLine.product.unit.allowsFractionalQuantity &&
+            (!Number.isInteger(l.receivedQuantity) || !Number.isInteger(l.acceptedQuantity) || !Number.isInteger(l.rejectedQuantity))
+          ) {
+            throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, `Unit "${poLine.product.unit.symbol}" does not allow fractional quantities.`);
+          }
           if (l.rejectedQuantity > 0 && !l.rejectionReason) {
             throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Rejection reason is required when rejected quantity is positive.');
           }

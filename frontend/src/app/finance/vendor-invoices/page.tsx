@@ -22,7 +22,7 @@ interface VendorInvoiceItem {
 
 export default function VendorInvoicesPage() {
   const qc = useQueryClient();
-  const { data } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: QUERY_KEYS.vendorInvoices,
     queryFn: () => apiFetch<PaginatedResult<VendorInvoiceItem>>('/finance/vendor-invoices'),
   });
@@ -139,7 +139,12 @@ export default function VendorInvoicesPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E4E0D6]">
-              {(data?.items ?? []).map((inv) => (
+              {isLoading ? (
+                <tr><td colSpan={9} className="p-6 text-center text-[#64748B]">Loading vendor invoices...</td></tr>
+              ) : (data?.items ?? []).length === 0 ? (
+                <tr><td colSpan={9} className="p-6 text-center text-[#64748B]">No vendor invoices available.</td></tr>
+              ) : (
+                (data?.items ?? []).map((inv) => (
                 <tr key={inv.id}>
                   <td className="p-3 font-medium">{inv.invoiceNumber}</td>
                   <td className="p-3">{inv.vendorInvoiceNumber}</td>
@@ -154,7 +159,8 @@ export default function VendorInvoicesPage() {
                     {inv.status === 'MATCHED' && <button onClick={() => postInvoice(inv.id)} className="text-[#287D64] font-semibold hover:underline">Post Matched Invoice</button>}
                   </td>
                 </tr>
-              ))}
+              ))
+              )}
             </tbody>
           </table>
         </div>

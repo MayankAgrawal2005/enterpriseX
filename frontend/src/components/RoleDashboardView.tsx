@@ -176,30 +176,38 @@ export function RoleDashboardView({ forcedScope }: { forcedScope?: 'PROCUREMENT'
         <div className="ex-card p-5 space-y-3">
           <h3 className="text-sm font-semibold text-[#202C36]">Inventory Value by Warehouse (INR)</h3>
           <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={warehouseChartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E4E0D6" />
-                <XAxis dataKey="warehouse" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Bar dataKey="valueINR" fill="#24465F" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+            {warehouseChartData.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-sm text-[#64748B]">No data available</div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={warehouseChartData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E4E0D6" />
+                  <XAxis dataKey="warehouse" tick={{ fontSize: 11 }} />
+                  <YAxis tick={{ fontSize: 11 }} />
+                  <Tooltip />
+                  <Bar dataKey="valueINR" fill="#24465F" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
 
         <div className="ex-card p-5 space-y-3">
           <h3 className="text-sm font-semibold text-[#202C36]">Purchase Orders by Status</h3>
           <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={data.charts.poByStatus}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E4E0D6" />
-                <XAxis dataKey="status" tick={{ fontSize: 11 }} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Bar dataKey="count" fill="#287D64" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+            {data.charts.poByStatus.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-sm text-[#64748B]">No data available</div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={data.charts.poByStatus}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E4E0D6" />
+                  <XAxis dataKey="status" tick={{ fontSize: 11 }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                  <Tooltip />
+                  <Bar dataKey="count" fill="#287D64" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
       </div>

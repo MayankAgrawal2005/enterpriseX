@@ -561,11 +561,12 @@ masterRouter.post(
         taxRateId: z.string().uuid(),
         description: z.string().optional(),
         hsnCode: z.string().optional(),
-        purchasePricePaise: z.number().int().nonnegative(),
+        purchasePricePaise: z.number().int().nonnegative().optional().default(0),
         sellingPricePaise: z.number().int().nonnegative(),
         trackInventory: z.boolean().default(true),
         reorderLevel: z.number().nonnegative().default(0),
         preferredVendorId: z.string().uuid().optional().nullable(),
+        imageDocumentId: z.string().uuid().optional().nullable(),
         attributes: z
           .array(
             z.object({
@@ -659,6 +660,7 @@ masterRouter.post(
             trackInventory: body.trackInventory,
             reorderLevel: body.reorderLevel,
             preferredVendorId: body.preferredVendorId || null,
+            imageDocumentId: body.imageDocumentId || null,
             status: RecordStatus.ACTIVE,
           },
         });

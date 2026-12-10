@@ -32,11 +32,11 @@ export default function PurchaseRequisitionsPage() {
     purpose: '',
     priority: 'NORMAL',
     productId: '',
-    quantity: '10',
-    unitPrice: '2000',
+    quantity: '1',
+    unitPrice: '',
   });
 
-  const { data } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: QUERY_KEYS.requisitions,
     queryFn: () => apiFetch<PaginatedResult<RequisitionItem>>('/procurement/purchase-requisitions'),
   });
@@ -121,7 +121,19 @@ export default function PurchaseRequisitionsPage() {
                 <option value="HIGH">High</option>
                 <option value="URGENT">Urgent</option>
               </select>
-              <select value={form.productId} onChange={(e) => setForm({ ...form, productId: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
+              <select
+                value={form.productId}
+                onChange={(e) => {
+                  const prod = productsData?.items.find((x) => x.id === e.target.value);
+                  setForm({
+                    ...form,
+                    productId: e.target.value,
+                    unitPrice: prod?.purchasePricePaise ? String(prod.purchasePricePaise / 100) : form.unitPrice,
+                  });
+                }}
+                className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm"
+                required
+              >
                 <option value="">Select Product</option>
                 {(productsData?.items ?? []).map((p) => <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>)}
               </select>
@@ -150,7 +162,12 @@ export default function PurchaseRequisitionsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E4E0D6]">
-              {(data?.items ?? []).map((pr) => (
+              {isLoading ? (
+                <tr><td colSpan={8} className="p-6 text-center text-[#64748B]">Loading purchase requisitions...</td></tr>
+              ) : (data?.items ?? []).length === 0 ? (
+                <tr><td colSpan={8} className="p-6 text-center text-[#64748B]">No purchase requisitions available.</td></tr>
+              ) : (
+                (data?.items ?? []).map((pr) => (
                 <tr key={pr.id}>
                   <td className="p-3 font-medium">{pr.requisitionNumber}</td>
                   <td className="p-3">{new Date(pr.requestDate).toLocaleDateString()}</td>
@@ -173,7 +190,8 @@ export default function PurchaseRequisitionsPage() {
                     )}
                   </td>
                 </tr>
-              ))}
+              ))
+              )}
             </tbody>
           </table>
         </div>

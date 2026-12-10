@@ -21,7 +21,7 @@ interface SalesInvItem {
 
 export default function SalesInvoicesPage() {
   const qc = useQueryClient();
-  const { data } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: QUERY_KEYS.salesInvoices,
     queryFn: () => apiFetch<PaginatedResult<SalesInvItem>>('/finance/sales-invoices'),
   });
@@ -92,7 +92,12 @@ export default function SalesInvoicesPage() {
               <tr><th className="p-3">Invoice #</th><th className="p-3">Order #</th><th className="p-3">Customer</th><th className="p-3">Total</th><th className="p-3">Paid</th><th className="p-3">Outstanding</th><th className="p-3">Status</th><th className="p-3">Actions</th></tr>
             </thead>
             <tbody className="divide-y divide-[#E4E0D6]">
-              {(data?.items ?? []).map((inv) => (
+              {isLoading ? (
+                <tr><td colSpan={8} className="p-6 text-center text-[#64748B]">Loading sales invoices...</td></tr>
+              ) : (data?.items ?? []).length === 0 ? (
+                <tr><td colSpan={8} className="p-6 text-center text-[#64748B]">No sales invoices available.</td></tr>
+              ) : (
+                (data?.items ?? []).map((inv) => (
                 <tr key={inv.id}>
                   <td className="p-3 font-medium">{inv.invoiceNumber}</td>
                   <td className="p-3">{inv.salesOrder.orderNumber}</td>
@@ -108,7 +113,8 @@ export default function SalesInvoicesPage() {
                     )}
                   </td>
                 </tr>
-              ))}
+              ))
+              )}
             </tbody>
           </table>
         </div>

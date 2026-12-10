@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Trash2 } from 'lucide-react';
+import { ImageIcon, Loader2, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatINR, PaginatedResult, rupeesToPaise } from '@enterprisex/shared';
 import { AppShell } from '@/components/AppShell';
@@ -59,6 +59,10 @@ export default function ProductsPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editSellingRupees, setEditSellingRupees] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [imageDocumentId, setImageDocumentId] = useState<string | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [uploadingImg, setUploadingImg] = useState(false);
+  const [savingProduct, setSavingProduct] = useState(false);
 
   const [form, setForm] = useState({
     name: '',
@@ -78,7 +82,7 @@ export default function ProductsPage() {
   ]);
   const [variants, setVariants] = useState<DraftVariant[]>([]);
 
-  const { data } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: [...QUERY_KEYS.products, search],
     queryFn: () => apiFetch<PaginatedResult<ProductItem>>(`/master/products?search=${encodeURIComponent(search)}`),
   });
@@ -143,8 +147,39 @@ export default function ProductsPage() {
     setVariants(generated);
   }
 
+  async function handleImageUpload(file: File) {
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      toast.error('Only PNG, JPEG, or WEBP images are allowed.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error('Product image must be under 5 MB.');
+      return;
+    }
+    setUploadingImg(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('bucket', 'product-images');
+      fd.append('entityType', 'PRODUCT');
+      const res = await fetch('/api/v1/documents/upload', { method: 'POST', body: fd });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error?.message || 'Image upload failed.');
+      }
+      setImageDocumentId(json.data.id);
+      setImagePreview(URL.createObjectURL(file));
+      toast.success('Product image uploaded.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Image upload failed.');
+    } finally {
+      setUploadingImg(false);
+    }
+  }
+
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
+    setSavingProduct(true);
     try {
       const payload: Record<string, unknown> = {
         name: form.name,
@@ -156,6 +191,7 @@ export default function ProductsPage() {
         purchasePricePaise: rupeesToPaise(form.purchasePrice || '0'),
         sellingPricePaise: rupeesToPaise(form.sellingPrice || '0'),
         reorderLevel: Number(form.reorderLevel || 0),
+        imageDocumentId,
       };
 
       if (form.productType === 'VARIABLE') {
@@ -187,6 +223,8 @@ export default function ProductsPage() {
       toast.success('Product created successfully.');
       setShowAdd(false);
       setVariants([]);
+      setImageDocumentId(null);
+      setImagePreview(null);
       setForm({
         name: '',
         sku: '',
@@ -200,6 +238,8 @@ export default function ProductsPage() {
       });
     } catch (err) {
       toast.error(err instanceof ApiClientError ? err.message : 'Failed to create product.');
+    } finally {
+      setSavingProduct(false);
     }
   }
 
@@ -269,9 +309,29 @@ export default function ProductsPage() {
                 <option value="">Select Tax Rate</option>
                 {taxRates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
               </select>
-              <input type="number" step="0.01" placeholder="Default Purchase Price (INR)" value={form.purchasePrice} onChange={(e) => setForm({ ...form, purchasePrice: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
-              <input type="number" step="0.01" placeholder="Default Selling Price (INR)" value={form.sellingPrice} onChange={(e) => setForm({ ...form, sellingPrice: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
+              <input type="number" step="0.01" placeholder="Reference Purchase Price (INR, Optional)" value={form.purchasePrice} onChange={(e) => setForm({ ...form, purchasePrice: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
+              <input type="number" step="0.01" placeholder="Default Selling Price (INR) *" value={form.sellingPrice} onChange={(e) => setForm({ ...form, sellingPrice: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
               <input type="number" placeholder="Reorder Level" value={form.reorderLevel} onChange={(e) => setForm({ ...form, reorderLevel: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
+              <div className="sm:col-span-3 flex flex-wrap items-center gap-3 p-3 rounded-lg bg-[#F7F4EB] border border-[#E4E0D6] text-xs">
+                <ImageIcon className="h-4 w-4 text-[#24465F]" />
+                <span className="font-medium">Product Image (Private Bucket):</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  disabled={uploadingImg}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleImageUpload(f);
+                  }}
+                />
+                {uploadingImg && <span className="text-[#24465F] inline-flex items-center gap-1"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Uploading Image...</span>}
+                {imagePreview && (
+                  <div className="flex items-center gap-2">
+                    <img src={imagePreview} alt="Preview" className="h-10 w-10 rounded object-cover border border-[#E4E0D6]" />
+                    <button type="button" onClick={() => { setImageDocumentId(null); setImagePreview(null); }} className="text-[#991B1B] underline">Remove</button>
+                  </div>
+                )}
+              </div>
             </div>
 
             {form.productType === 'VARIABLE' && (
@@ -374,7 +434,10 @@ export default function ProductsPage() {
             )}
 
             <div className="flex gap-2">
-              <button type="submit" className="ex-btn-emerald px-4 py-2 text-sm font-medium">Save Product</button>
+              <button type="submit" disabled={savingProduct || uploadingImg} className="ex-btn-emerald px-4 py-2 text-sm font-medium inline-flex items-center gap-1.5">
+                {savingProduct && <Loader2 className="h-4 w-4 animate-spin" />}
+                {savingProduct ? 'Saving Product...' : 'Save Product'}
+              </button>
               <button type="button" onClick={() => setShowAdd(false)} className="px-4 py-2 text-sm rounded-lg border border-[#E4E0D6]">Cancel</button>
             </div>
           </form>
@@ -389,7 +452,7 @@ export default function ProductsPage() {
                 <th className="p-3">Type</th>
                 <th className="p-3">Category</th>
                 <th className="p-3">Unit</th>
-                <th className="p-3">Purchase Price</th>
+                <th className="p-3">Reference Purchase</th>
                 <th className="p-3">Selling Price</th>
                 <th className="p-3">Available Stock</th>
                 <th className="p-3">Status</th>
@@ -397,7 +460,12 @@ export default function ProductsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E4E0D6]">
-              {(data?.items ?? []).map((p) => (
+              {isLoading ? (
+                <tr><td colSpan={10} className="p-6 text-center text-[#64748B]">Loading products...</td></tr>
+              ) : (data?.items ?? []).length === 0 ? (
+                <tr><td colSpan={10} className="p-6 text-center text-[#64748B]">No products available.</td></tr>
+              ) : (
+                (data?.items ?? []).map((p) => (
                 <React.Fragment key={p.id}>
                   <tr>
                     <td className="p-3 font-medium">{p.sku}</td>
@@ -455,7 +523,7 @@ export default function ProductsPage() {
                     </tr>
                   )}
                 </React.Fragment>
-              ))}
+              )))}
             </tbody>
           </table>
         </div>

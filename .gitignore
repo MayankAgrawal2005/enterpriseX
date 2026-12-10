@@ -5,6 +5,13 @@
 **/.env
 **/.env.*
 !**/.env.example
+.vercel
+**/.vercel
+*.pem
+*.key
+*.p12
+*.tsbuildinfo
+**/*.tsbuildinfo
 
 # Dependencies & Build outputs
 node_modules/

@@ -10,7 +10,7 @@ import { apiFetch, ApiClientError, QUERY_KEYS } from '@/lib/api';
 
 export default function InvoiceMatchingPage() {
   const qc = useQueryClient();
-  const { data } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: QUERY_KEYS.vendorInvoices,
     queryFn: () =>
       apiFetch<PaginatedResult<{ id: string; invoiceNumber: string; vendorInvoiceNumber: string; matchingStatus: string; status: string; vendor: { name: string }; purchaseOrder: { poNumber: string } }>>('/finance/vendor-invoices'),
@@ -34,7 +34,12 @@ export default function InvoiceMatchingPage() {
             <tr><th className="p-3">Invoice #</th><th className="p-3">Vendor</th><th className="p-3">PO #</th><th className="p-3">Match Status</th><th className="p-3">Invoice Status</th><th className="p-3">Actions</th></tr>
           </thead>
           <tbody className="divide-y divide-[#E4E0D6]">
-            {(data?.items ?? []).map((inv) => (
+            {isLoading ? (
+              <tr><td colSpan={6} className="p-6 text-center text-[#64748B]">Loading invoices for matching...</td></tr>
+            ) : (data?.items ?? []).length === 0 ? (
+              <tr><td colSpan={6} className="p-6 text-center text-[#64748B]">No vendor invoices available for matching.</td></tr>
+            ) : (
+              (data?.items ?? []).map((inv) => (
               <tr key={inv.id}>
                 <td className="p-3 font-medium">{inv.invoiceNumber} ({inv.vendorInvoiceNumber})</td>
                 <td className="p-3">{inv.vendor.name}</td>
@@ -45,7 +50,8 @@ export default function InvoiceMatchingPage() {
                   <button onClick={() => runMatch(inv.id)} className="text-[#24465F] font-semibold hover:underline">Run Matching</button>
                 </td>
               </tr>
-            ))}
+            ))
+            )}
           </tbody>
         </table>
       </div>

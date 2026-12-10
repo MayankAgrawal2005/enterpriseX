@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 
+function resolveBackendApiBase(): string {
+  const raw = (process.env.BACKEND_API_URL || 'http://localhost:4000/api/v1').trim().replace(/\/+$/, '');
+  return raw.endsWith('/api/v1') ? raw : `${raw}/api/v1`;
+}
+
 async function proxyRequest(
   req: NextRequest,
   context: { params: Promise<{ path: string[] }> }
 ) {
   const { path } = await context.params;
-  const backendBase = (process.env.BACKEND_API_URL || 'http://localhost:4000/api/v1').replace(/\/$/, '');
+  const backendBase = resolveBackendApiBase();
   const targetUrl = `${backendBase}/${path.join('/')}${req.nextUrl.search}`;
 
   const headers = new Headers();
@@ -31,10 +36,26 @@ async function proxyRequest(
   const resHeaders = new Headers();
   upstream.headers.forEach((value, key) => {
     const lower = key.toLowerCase();
-    if (lower !== 'transfer-encoding' && lower !== 'content-encoding' && lower !== 'connection') {
+    if (
+      lower !== 'transfer-encoding' &&
+      lower !== 'content-encoding' &&
+      lower !== 'connection' &&
+      lower !== 'set-cookie'
+    ) {
       resHeaders.append(key, value);
     }
   });
+
+  const setCookies = upstream.headers.getSetCookie?.() ?? [];
+  for (const cookie of setCookies) {
+    resHeaders.append('set-cookie', cookie);
+  }
+  if (setCookies.length === 0) {
+    const fallbackCookie = upstream.headers.get('set-cookie');
+    if (fallbackCookie) {
+      resHeaders.append('set-cookie', fallbackCookie);
+    }
+  }
 
   const data = await upstream.arrayBuffer();
   return new NextResponse(data, {

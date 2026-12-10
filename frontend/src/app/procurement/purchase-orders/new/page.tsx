@@ -52,8 +52,8 @@ function NewPoForm() {
     expectedDeliveryDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
     productId: '',
     variantId: '',
-    orderedQuantity: '10',
-    unitPrice: '2000',
+    orderedQuantity: '1',
+    unitPrice: '',
   });
   const [submitting, setSubmitting] = useState(false);
 
@@ -122,7 +122,7 @@ function NewPoForm() {
               ...form,
               productId: e.target.value,
               variantId: '',
-              unitPrice: p?.purchasePricePaise !== undefined ? String(p.purchasePricePaise / 100) : form.unitPrice,
+              unitPrice: p?.purchasePricePaise ? String(p.purchasePricePaise / 100) : '',
             });
           }}
           className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm"
@@ -142,7 +142,7 @@ function NewPoForm() {
                 setForm({
                   ...form,
                   variantId: e.target.value,
-                  unitPrice: v?.purchasePricePaise !== undefined ? String(v.purchasePricePaise / 100) : form.unitPrice,
+                  unitPrice: v?.purchasePricePaise ? String(v.purchasePricePaise / 100) : form.unitPrice,
                 });
               }}
               className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm"
@@ -156,7 +156,7 @@ function NewPoForm() {
           );
         })()}
         <input type="number" placeholder="Quantity" value={form.orderedQuantity} onChange={(e) => setForm({ ...form, orderedQuantity: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
-        <input type="number" placeholder="Unit Price (INR)" value={form.unitPrice} onChange={(e) => setForm({ ...form, unitPrice: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
+        <input type="number" min="0" step="0.01" placeholder="Supplier Unit Price (INR)" value={form.unitPrice} onChange={(e) => setForm({ ...form, unitPrice: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
       </div>
 
       <div className="flex gap-3 pt-2">

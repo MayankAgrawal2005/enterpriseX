@@ -1,25 +1,21 @@
 services:
   - type: web
     name: enterprisex-backend
-    runtime: node
+    runtime: docker
     plan: free
-    buildCommand: npm install && npm run build --workspace=packages/shared && npx prisma generate --schema=backend/prisma/schema.prisma && npm run build --workspace=backend
-    startCommand: node backend/dist/server.js
+    region: singapore
+    dockerfilePath: ./Dockerfile.render
+    dockerContext: .
     healthCheckPath: /health/live
+    autoDeploy: true
     envVars:
       - key: NODE_ENV
         value: production
       - key: WORKER_MODE
         value: embedded
-
-  - type: web
-    name: enterprisex-python
-    runtime: python
-    plan: free
-    rootDir: python-service
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
-    healthCheckPath: /health/live
-    envVars:
+      - key: PYTHON_SERVICE_URL
+        value: http://127.0.0.1:8000
       - key: APP_ENV
         value: production
+      - key: DATABASE_SSL_CA_PATH
+        value: /app/backend/certs/prod-ca-2021 (2).crt

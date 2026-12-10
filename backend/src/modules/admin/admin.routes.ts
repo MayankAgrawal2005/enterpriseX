@@ -125,18 +125,25 @@ adminRouter.patch('/branches/:id', requireRoles(UserRole.ERP_ADMIN), async (req,
   try {
     const schema = z.object({
       name: z.string().min(2).optional(),
-      email: z.string().email().optional().nullable(),
+      code: z.string().min(2).optional(),
+      email: z.string().email().optional().nullable().or(z.literal('')),
       phone: z.string().optional().nullable(),
       addressLine1: z.string().optional(),
+      addressLine2: z.string().optional().nullable(),
       city: z.string().optional(),
       state: z.string().optional(),
       pinCode: z.string().optional(),
+      managerUserId: z.string().uuid().optional().nullable(),
       status: z.nativeEnum(RecordStatus).optional(),
     });
     const body = schema.parse(req.body);
     const updated = await prisma.branch.updateMany({
       where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
-      data: body,
+      data: {
+        ...body,
+        ...(body.code ? { code: body.code.trim().toUpperCase() } : {}),
+        ...(body.email === '' ? { email: null } : {}),
+      },
     });
     if (updated.count === 0) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Branch not found.');
     return sendSuccess(res, { id: String(req.params.id) }, 'Branch updated.');
@@ -205,16 +212,49 @@ adminRouter.patch('/departments/:id', requireRoles(UserRole.ERP_ADMIN), async (r
   try {
     const schema = z.object({
       name: z.string().min(2).optional(),
+      code: z.string().min(2).optional(),
+      branchId: z.string().uuid().optional(),
+      managerUserId: z.string().uuid().optional().nullable(),
       description: z.string().optional().nullable(),
       status: z.nativeEnum(RecordStatus).optional(),
     });
     const body = schema.parse(req.body);
     const updated = await prisma.department.updateMany({
       where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
-      data: body,
+      data: {
+        ...body,
+        ...(body.code ? { code: body.code.trim().toUpperCase() } : {}),
+      },
     });
     if (updated.count === 0) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Department not found.');
     return sendSuccess(res, { id: String(req.params.id) }, 'Department updated.');
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.delete('/departments/:id', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    const id = String(req.params.id);
+    const orgId = req.auth!.organizationId;
+    const [users, budgets, pos, sos] = await Promise.all([
+      prisma.user.count({ where: { organizationId: orgId, primaryDepartmentId: id } }),
+      prisma.departmentBudget.count({ where: { organizationId: orgId, departmentId: id } }),
+      prisma.purchaseOrder.count({ where: { organizationId: orgId, departmentId: id } }),
+      prisma.salesOrder.count({ where: { organizationId: orgId, departmentId: id } }),
+    ]);
+    if (users + budgets + pos + sos > 0) {
+      throw new AppError(
+        409,
+        ERROR_CODES.RECORD_IN_USE,
+        'Department is referenced by staff, budgets, or orders and cannot be deleted.'
+      );
+    }
+    const deleted = await prisma.department.deleteMany({
+      where: { id, organizationId: orgId },
+    });
+    if (deleted.count === 0) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Department not found.');
+    return sendSuccess(res, null, 'Department deleted.');
   } catch (err) {
     next(err);
   }
@@ -266,8 +306,15 @@ adminRouter.patch('/warehouses/:id', requireRoles(UserRole.ERP_ADMIN), async (re
   try {
     const schema = z.object({
       name: z.string().min(2).optional(),
+      code: z.string().min(2).optional(),
+      branchId: z.string().uuid().optional(),
+      address: z.string().min(2).optional(),
+      city: z.string().min(2).optional(),
+      state: z.string().min(2).optional(),
+      pinCode: z.string().min(4).optional(),
       status: z.nativeEnum(RecordStatus).optional(),
       contactNumber: z.string().optional().nullable(),
+      description: z.string().optional().nullable(),
     });
     const body = schema.parse(req.body);
     if (body.status === RecordStatus.INACTIVE || body.status === RecordStatus.ARCHIVED) {
@@ -278,11 +325,44 @@ adminRouter.patch('/warehouses/:id', requireRoles(UserRole.ERP_ADMIN), async (re
         throw new AppError(409, ERROR_CODES.RECORD_IN_USE, 'Cannot deactivate warehouse with unresolved on-hand stock.');
       }
     }
-    await prisma.warehouse.updateMany({
+    const updated = await prisma.warehouse.updateMany({
       where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
-      data: body,
+      data: {
+        ...body,
+        ...(body.code ? { code: body.code.trim().toUpperCase() } : {}),
+      },
     });
+    if (updated.count === 0) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Warehouse not found.');
     return sendSuccess(res, { id: String(req.params.id) }, 'Warehouse updated.');
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.delete('/warehouses/:id', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    const id = String(req.params.id);
+    const orgId = req.auth!.organizationId;
+    const [bal, mov, grn, pos, sos, staff] = await Promise.all([
+      prisma.inventoryBalance.count({ where: { organizationId: orgId, warehouseId: id } }),
+      prisma.stockMovement.count({ where: { organizationId: orgId, warehouseId: id } }),
+      prisma.goodsReceipt.count({ where: { organizationId: orgId, warehouseId: id } }),
+      prisma.purchaseOrder.count({ where: { organizationId: orgId, warehouseId: id } }),
+      prisma.salesOrder.count({ where: { organizationId: orgId, warehouseId: id } }),
+      prisma.userWarehouseAccess.count({ where: { warehouseId: id } }),
+    ]);
+    if (bal + mov + grn + pos + sos + staff > 0) {
+      throw new AppError(
+        409,
+        ERROR_CODES.RECORD_IN_USE,
+        'Warehouse has stock, transactions, or assigned operators and cannot be deleted.'
+      );
+    }
+    const deleted = await prisma.warehouse.deleteMany({
+      where: { id, organizationId: orgId },
+    });
+    if (deleted.count === 0) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Warehouse not found.');
+    return sendSuccess(res, null, 'Warehouse deleted.');
   } catch (err) {
     next(err);
   }
@@ -329,6 +409,8 @@ adminRouter.get('/staff', requireRoles(UserRole.ERP_ADMIN), async (req, res, nex
           lastLoginAt: true,
           primaryBranch: { select: { id: true, name: true, code: true } },
           primaryDepartment: { select: { id: true, name: true, code: true } },
+          branchAccess: { select: { branchId: true } },
+          departmentAccess: { select: { departmentId: true } },
           warehouseAccess: { select: { warehouseId: true } },
         },
       }),
@@ -351,6 +433,8 @@ adminRouter.post('/staff', requireRoles(UserRole.ERP_ADMIN), async (req, res, ne
       role: z.nativeEnum(UserRole),
       primaryBranchId: z.string().uuid(),
       primaryDepartmentId: z.string().uuid(),
+      branchIds: z.array(z.string().uuid()).optional().default([]),
+      departmentIds: z.array(z.string().uuid()).optional().default([]),
       warehouseIds: z.array(z.string().uuid()).optional().default([]),
       approvalLimitPaise: z.number().int().nonnegative().optional().nullable(),
       sendInvitationEmail: z.boolean().optional().default(true),
@@ -418,9 +502,13 @@ adminRouter.post('/staff', requireRoles(UserRole.ERP_ADMIN), async (req, res, ne
           approvalLimitPaise: body.approvalLimitPaise ?? null,
           accountStatus: AccountStatus.ACTIVE,
           invitationStatus: body.sendInvitationEmail ? InvitationStatus.PENDING : InvitationStatus.NOT_SENT,
-          branchAccess: { create: [{ branchId: body.primaryBranchId }] },
-          departmentAccess: { create: [{ departmentId: body.primaryDepartmentId }] },
-          warehouseAccess: { create: body.warehouseIds.map((w) => ({ warehouseId: w })) },
+          branchAccess: {
+            create: Array.from(new Set([body.primaryBranchId, ...body.branchIds])).map((branchId) => ({ branchId })),
+          },
+          departmentAccess: {
+            create: Array.from(new Set([body.primaryDepartmentId, ...body.departmentIds])).map((departmentId) => ({ departmentId })),
+          },
+          warehouseAccess: { create: Array.from(new Set(body.warehouseIds)).map((w) => ({ warehouseId: w })) },
         },
       });
 
@@ -496,18 +584,195 @@ adminRouter.patch('/staff/:id', requireRoles(UserRole.ERP_ADMIN), async (req, re
       role: z.nativeEnum(UserRole).optional(),
       primaryBranchId: z.string().uuid().optional(),
       primaryDepartmentId: z.string().uuid().optional(),
+      branchIds: z.array(z.string().uuid()).optional(),
+      departmentIds: z.array(z.string().uuid()).optional(),
+      warehouseIds: z.array(z.string().uuid()).optional(),
       approvalLimitPaise: z.number().int().nonnegative().optional().nullable(),
     });
     const body = schema.parse(req.body);
+    const orgId = req.auth!.organizationId;
+    const staffId = String(req.params.id);
+
     if (body.role && !ORG_ASSIGNABLE_ROLES.includes(body.role as (typeof ORG_ASSIGNABLE_ROLES)[number])) {
       throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Cannot assign platform-level role inside an organization.');
     }
-    const updated = await prisma.user.updateMany({
-      where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
-      data: body,
+
+    const existing = await prisma.user.findFirst({ where: { id: staffId, organizationId: orgId } });
+    if (!existing) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Staff member not found.');
+
+    if (existing.role === UserRole.ERP_ADMIN && body.role && body.role !== UserRole.ERP_ADMIN) {
+      const activeAdmins = await prisma.user.count({
+        where: { organizationId: orgId, role: UserRole.ERP_ADMIN, accountStatus: AccountStatus.ACTIVE },
+      });
+      if (activeAdmins <= 1) {
+        throw new AppError(409, ERROR_CODES.CONFLICT, 'Cannot change the role of the last active organization administrator.');
+      }
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: staffId },
+        data: {
+          ...(body.fullName !== undefined ? { fullName: body.fullName.trim() } : {}),
+          ...(body.phone !== undefined ? { phone: body.phone } : {}),
+          ...(body.role !== undefined ? { role: body.role } : {}),
+          ...(body.primaryBranchId !== undefined ? { primaryBranchId: body.primaryBranchId } : {}),
+          ...(body.primaryDepartmentId !== undefined ? { primaryDepartmentId: body.primaryDepartmentId } : {}),
+          ...(body.approvalLimitPaise !== undefined ? { approvalLimitPaise: body.approvalLimitPaise } : {}),
+        },
+      });
+
+      const resolvedPrimaryBranch = body.primaryBranchId ?? existing.primaryBranchId;
+      if (body.branchIds !== undefined || body.primaryBranchId !== undefined) {
+        const nextBranches = Array.from(
+          new Set([...(resolvedPrimaryBranch ? [resolvedPrimaryBranch] : []), ...(body.branchIds ?? [])])
+        );
+        if (nextBranches.length > 0) {
+          await tx.userBranchAccess.deleteMany({ where: { userId: staffId } });
+          await tx.userBranchAccess.createMany({
+            data: nextBranches.map((branchId) => ({ userId: staffId, branchId })),
+          });
+        }
+      }
+
+      const resolvedPrimaryDept = body.primaryDepartmentId ?? existing.primaryDepartmentId;
+      if (body.departmentIds !== undefined || body.primaryDepartmentId !== undefined) {
+        const nextDepts = Array.from(
+          new Set([...(resolvedPrimaryDept ? [resolvedPrimaryDept] : []), ...(body.departmentIds ?? [])])
+        );
+        if (nextDepts.length > 0) {
+          await tx.userDepartmentAccess.deleteMany({ where: { userId: staffId } });
+          await tx.userDepartmentAccess.createMany({
+            data: nextDepts.map((departmentId) => ({ userId: staffId, departmentId })),
+          });
+        }
+      }
+
+      if (body.warehouseIds !== undefined) {
+        await tx.userWarehouseAccess.deleteMany({ where: { userId: staffId } });
+        if (body.warehouseIds.length > 0) {
+          await tx.userWarehouseAccess.createMany({
+            data: Array.from(new Set(body.warehouseIds)).map((warehouseId) => ({ userId: staffId, warehouseId })),
+          });
+        }
+      }
+
+      if (body.role !== undefined || body.branchIds !== undefined || body.departmentIds !== undefined || body.warehouseIds !== undefined) {
+        await tx.refreshSession.updateMany({
+          where: { userId: staffId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+
+      await recordAuditEvent(tx, {
+        organizationId: orgId,
+        actorUserId: req.auth!.userId,
+        actorRole: req.auth!.role,
+        action: 'STAFF_UPDATE',
+        module: 'STAFF',
+        entityType: 'User',
+        entityId: staffId,
+        entityReference: existing.employeeCode,
+        newValues: { role: body.role ?? existing.role, approvalLimitPaise: body.approvalLimitPaise ?? existing.approvalLimitPaise },
+        requestId: res.locals.requestId as string,
+      });
     });
-    if (updated.count === 0) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Staff member not found.');
-    return sendSuccess(res, { id: String(req.params.id) }, 'Staff record updated.');
+
+    return sendSuccess(res, { id: staffId }, 'Staff record updated.');
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.post('/staff/:id/resend-invitation', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    const orgId = req.auth!.organizationId;
+    const staff = await prisma.user.findFirst({ where: { id: String(req.params.id), organizationId: orgId } });
+    if (!staff) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Staff member not found.');
+    if (staff.invitationStatus === InvitationStatus.ACCEPTED) {
+      throw new AppError(400, ERROR_CODES.INVALID_STATE_TRANSITION, 'Staff member has already activated their account.');
+    }
+
+    const rawToken = generateOpaqueToken(32);
+    await prisma.$transaction(async (tx) => {
+      await tx.staffInvitation.updateMany({
+        where: { userId: staff.id, status: InvitationStatus.PENDING },
+        data: { status: InvitationStatus.REVOKED },
+      });
+      await tx.staffInvitation.create({
+        data: {
+          userId: staff.id,
+          tokenHash: sha256Hex(rawToken),
+          status: InvitationStatus.PENDING,
+          expiresAt: new Date(Date.now() + 72 * 60 * 60 * 1000),
+        },
+      });
+      await tx.user.update({
+        where: { id: staff.id },
+        data: { invitationStatus: InvitationStatus.PENDING },
+      });
+    });
+
+    const link = `${env.APP_URL}/activate-account?token=${rawToken}`;
+    const emailResult = await sendTransactionalEmail({
+      organizationId: orgId,
+      eventType: 'STAFF_INVITATION',
+      recipient: staff.email,
+      templateName: 'staff_invitation',
+      subject: 'Activate Your EnterpriseX Account',
+      htmlContent: `<p>Welcome ${staff.fullName},</p><p>Please activate your EnterpriseX account <a href="${link}">here</a>.</p>`,
+      relatedRecordId: staff.id,
+    });
+    if (emailResult.status === 'FAILED') {
+      await prisma.user.update({ where: { id: staff.id }, data: { invitationStatus: InvitationStatus.FAILED } });
+    }
+    return sendSuccess(res, { status: emailResult.status }, emailResult.status === 'FAILED' ? 'Invitation delivery failed. You can retry.' : 'Invitation sent successfully.');
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.post('/staff/:id/revoke-invitation', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    const staff = await prisma.user.findFirst({ where: { id: String(req.params.id), organizationId: req.auth!.organizationId } });
+    if (!staff) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Staff member not found.');
+    await prisma.$transaction(async (tx) => {
+      await tx.staffInvitation.updateMany({
+        where: { userId: staff.id, status: InvitationStatus.PENDING },
+        data: { status: InvitationStatus.REVOKED },
+      });
+      await tx.user.update({
+        where: { id: staff.id },
+        data: { invitationStatus: InvitationStatus.REVOKED },
+      });
+    });
+    return sendSuccess(res, null, 'Invitation revoked.');
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.delete('/staff/:id', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    const orgId = req.auth!.organizationId;
+    const staffId = String(req.params.id);
+    const staff = await prisma.user.findFirst({ where: { id: staffId, organizationId: orgId } });
+    if (!staff) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Staff member not found.');
+    if (staff.role === UserRole.ERP_ADMIN) {
+      throw new AppError(409, ERROR_CODES.CONFLICT, 'Organization administrators cannot be deleted.');
+    }
+    const [audits, prs, pos, sos, journals] = await Promise.all([
+      prisma.auditEvent.count({ where: { organizationId: orgId, actorUserId: staffId } }),
+      prisma.purchaseRequisition.count({ where: { organizationId: orgId, requestedByUserId: staffId } }),
+      prisma.purchaseOrder.count({ where: { organizationId: orgId, createdByUserId: staffId } }),
+      prisma.salesOrder.count({ where: { organizationId: orgId, salesRepUserId: staffId } }),
+      prisma.journalEntry.count({ where: { organizationId: orgId, createdByUserId: staffId } }),
+    ]);
+    if (audits + prs + pos + sos + journals > 0) {
+      throw new AppError(409, ERROR_CODES.RECORD_IN_USE, 'Staff member has transaction or audit history and cannot be deleted. Deactivate instead.');
+    }
+    await prisma.user.delete({ where: { id: staffId } });
+    return sendSuccess(res, null, 'Staff member deleted.');
   } catch (err) {
     next(err);
   }
@@ -599,6 +864,42 @@ adminRouter.post('/categories', requireRoles(UserRole.ERP_ADMIN), async (req, re
   }
 });
 
+adminRouter.patch('/categories/:id', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    const schema = z.object({
+      name: z.string().min(2).optional(),
+      code: z.string().min(2).optional(),
+      description: z.string().optional().nullable(),
+      status: z.nativeEnum(RecordStatus).optional(),
+    });
+    const body = schema.parse(req.body);
+    const updated = await prisma.productCategory.updateMany({
+      where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
+      data: { ...body, ...(body.code ? { code: body.code.trim().toUpperCase() } : {}) },
+    });
+    if (updated.count === 0) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Category not found.');
+    return sendSuccess(res, { id: String(req.params.id) }, 'Category updated.');
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.delete('/categories/:id', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    const id = String(req.params.id);
+    const orgId = req.auth!.organizationId;
+    const prodCount = await prisma.product.count({ where: { organizationId: orgId, categoryId: id } });
+    if (prodCount > 0) {
+      throw new AppError(409, ERROR_CODES.RECORD_IN_USE, 'Category is referenced by existing products and cannot be deleted.');
+    }
+    const deleted = await prisma.productCategory.deleteMany({ where: { id, organizationId: orgId } });
+    if (deleted.count === 0) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Category not found.');
+    return sendSuccess(res, null, 'Category deleted.');
+  } catch (err) {
+    next(err);
+  }
+});
+
 adminRouter.get('/units', async (req, res, next) => {
   try {
     const items = await prisma.unitOfMeasure.findMany({
@@ -628,6 +929,42 @@ adminRouter.post('/units', requireRoles(UserRole.ERP_ADMIN), async (req, res, ne
       },
     });
     return sendSuccess(res, created, 'Unit of measure created.', 201);
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.patch('/units/:id', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    const schema = z.object({
+      name: z.string().min(2).optional(),
+      description: z.string().optional().nullable(),
+      allowsFractionalQuantity: z.boolean().optional(),
+      status: z.nativeEnum(RecordStatus).optional(),
+    });
+    const body = schema.parse(req.body);
+    const updated = await prisma.unitOfMeasure.updateMany({
+      where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
+      data: body,
+    });
+    if (updated.count === 0) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Unit not found.');
+    return sendSuccess(res, { id: String(req.params.id) }, 'Unit of measure updated.');
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.delete('/units/:id', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    const id = String(req.params.id);
+    const orgId = req.auth!.organizationId;
+    const prodCount = await prisma.product.count({ where: { organizationId: orgId, unitId: id } });
+    if (prodCount > 0) {
+      throw new AppError(409, ERROR_CODES.RECORD_IN_USE, 'Unit is referenced by products and cannot be deleted.');
+    }
+    const deleted = await prisma.unitOfMeasure.deleteMany({ where: { id, organizationId: orgId } });
+    if (deleted.count === 0) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Unit not found.');
+    return sendSuccess(res, null, 'Unit of measure deleted.');
   } catch (err) {
     next(err);
   }
@@ -667,46 +1004,333 @@ adminRouter.post('/tax-rates', requireRoles(UserRole.ERP_ADMIN), async (req, res
   }
 });
 
-// ---- Approval Rules ----
-adminRouter.get('/approval-rules', async (req, res, next) => {
+adminRouter.patch('/tax-rates/:id', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
   try {
-    const rules = await prisma.approvalRule.findMany({
-      where: { organizationId: req.auth!.organizationId },
-      include: { steps: { orderBy: { sequence: 'asc' } } },
-      orderBy: { transactionType: 'asc' },
+    const schema = z.object({
+      name: z.string().min(2).optional(),
+      percentage: z.number().min(0).max(100).optional(),
+      taxType: z.string().optional(),
+      effectiveFrom: z.string().optional().nullable(),
+      effectiveTo: z.string().optional().nullable(),
+      status: z.nativeEnum(RecordStatus).optional(),
     });
-    return sendSuccess(res, rules);
+    const body = schema.parse(req.body);
+    const updated = await prisma.taxRate.updateMany({
+      where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
+      data: {
+        ...(body.name !== undefined ? { name: body.name } : {}),
+        ...(body.percentage !== undefined ? { percentage: body.percentage } : {}),
+        ...(body.taxType !== undefined ? { taxType: body.taxType } : {}),
+        ...(body.effectiveFrom !== undefined ? { effectiveFrom: body.effectiveFrom ? new Date(body.effectiveFrom) : undefined } : {}),
+        ...(body.effectiveTo !== undefined ? { effectiveTo: body.effectiveTo ? new Date(body.effectiveTo) : null } : {}),
+        ...(body.status !== undefined ? { status: body.status } : {}),
+      },
+    });
+    if (updated.count === 0) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Tax rate not found.');
+    return sendSuccess(res, { id: String(req.params.id) }, 'Tax rate updated.');
   } catch (err) {
     next(err);
   }
 });
+
+// ---- Approval Rules ----
+adminRouter.get('/approval-rules', async (req, res, next) => {
+  try {
+    const orgId = req.auth!.organizationId;
+    const [rules, branches, departments, users] = await Promise.all([
+      prisma.approvalRule.findMany({
+        where: { organizationId: orgId },
+        include: { steps: { orderBy: { sequence: 'asc' } } },
+        orderBy: [{ transactionType: 'asc' }, { minAmountPaise: 'asc' }],
+      }),
+      prisma.branch.findMany({ where: { organizationId: orgId }, select: { id: true, name: true, code: true } }),
+      prisma.department.findMany({ where: { organizationId: orgId }, select: { id: true, name: true, code: true } }),
+      prisma.user.findMany({
+        where: { organizationId: orgId },
+        select: { id: true, fullName: true, email: true, role: true, accountStatus: true, approvalLimitPaise: true },
+      }),
+    ]);
+
+    const branchMap = new Map(branches.map((b) => [b.id, b]));
+    const deptMap = new Map(departments.map((d) => [d.id, d]));
+    const userMap = new Map(users.map((u) => [u.id, u]));
+
+    const enriched = rules.map((r) => ({
+      ...r,
+      branch: r.branchId ? branchMap.get(r.branchId) ?? null : null,
+      department: r.departmentId ? deptMap.get(r.departmentId) ?? null : null,
+      steps: r.steps.map((s) => ({
+        ...s,
+        specificUser: s.specificUserId ? userMap.get(s.specificUserId) ?? null : null,
+      })),
+    }));
+
+    return sendSuccess(res, enriched);
+  } catch (err) {
+    next(err);
+  }
+});
+
+async function validateApprovalRuleConfig(params: {
+  orgId: string;
+  ruleId?: string;
+  transactionType: ApprovalTransactionType;
+  branchId: string | null;
+  departmentId: string | null;
+  minAmountPaise: number;
+  maxAmountPaise: number | null;
+  approverRole: UserRole;
+  specificUserId: string | null;
+  requiredApprovals: number;
+  isActive: boolean;
+}) {
+  if (!ORG_ASSIGNABLE_ROLES.includes(params.approverRole as (typeof ORG_ASSIGNABLE_ROLES)[number])) {
+    throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Cannot configure platform-level role in approval rules.');
+  }
+  if (params.maxAmountPaise !== null && params.maxAmountPaise < params.minAmountPaise) {
+    throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Maximum amount must be greater than or equal to minimum amount.');
+  }
+  if (params.specificUserId) {
+    const specific = await prisma.user.findFirst({
+      where: { id: params.specificUserId, organizationId: params.orgId, accountStatus: AccountStatus.ACTIVE },
+    });
+    if (!specific) {
+      throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Selected specific approver must be an active user in this organization.');
+    }
+    if (params.requiredApprovals > 1) {
+      throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Required approval count cannot exceed 1 when targeting a single specific approver.');
+    }
+  }
+  if (params.isActive) {
+    const candidates = await prisma.user.count({
+      where: {
+        organizationId: params.orgId,
+        ...(params.specificUserId ? { id: params.specificUserId } : { role: params.approverRole }),
+        accountStatus: AccountStatus.ACTIVE,
+      },
+    });
+    if (candidates < params.requiredApprovals) {
+      throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, `Required approval count (${params.requiredApprovals}) exceeds eligible active approvers (${candidates}).`);
+    }
+    const existingActive = await prisma.approvalRule.findMany({
+      where: {
+        organizationId: params.orgId,
+        transactionType: params.transactionType,
+        isActive: true,
+        branchId: params.branchId,
+        departmentId: params.departmentId,
+        ...(params.ruleId ? { id: { not: params.ruleId } } : {}),
+      },
+    });
+    for (const r of existingActive) {
+      const rMax = r.maxAmountPaise ?? Number.MAX_SAFE_INTEGER;
+      const pMax = params.maxAmountPaise ?? Number.MAX_SAFE_INTEGER;
+      if (params.minAmountPaise <= rMax && r.minAmountPaise <= pMax) {
+        throw new AppError(409, ERROR_CODES.CONFLICT, `Overlapping active approval rule "${r.name}" already covers this scope and amount range.`);
+      }
+    }
+  }
+}
 
 adminRouter.post('/approval-rules', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
   try {
     const schema = z.object({
       name: z.string().min(2),
       transactionType: z.nativeEnum(ApprovalTransactionType),
+      branchId: z.string().uuid().optional().nullable(),
+      departmentId: z.string().uuid().optional().nullable(),
       minAmountPaise: z.number().int().min(0).default(0),
       maxAmountPaise: z.number().int().positive().optional().nullable(),
       approverRole: z.nativeEnum(UserRole),
-      description: z.string().optional(),
+      specificUserId: z.string().uuid().optional().nullable(),
+      requiredApprovals: z.number().int().min(1).max(5).default(1),
+      isActive: z.boolean().default(true),
+      description: z.string().optional().nullable(),
     });
     const body = schema.parse(req.body);
+    const orgId = req.auth!.organizationId;
+
+    await validateApprovalRuleConfig({
+      orgId,
+      transactionType: body.transactionType,
+      branchId: body.branchId ?? null,
+      departmentId: body.departmentId ?? null,
+      minAmountPaise: body.minAmountPaise,
+      maxAmountPaise: body.maxAmountPaise ?? null,
+      approverRole: body.approverRole,
+      specificUserId: body.specificUserId ?? null,
+      requiredApprovals: body.requiredApprovals,
+      isActive: body.isActive,
+    });
+
     const rule = await prisma.approvalRule.create({
       data: {
-        organizationId: req.auth!.organizationId,
-        name: body.name,
+        organizationId: orgId,
+        name: body.name.trim(),
         transactionType: body.transactionType,
+        branchId: body.branchId ?? null,
+        departmentId: body.departmentId ?? null,
         minAmountPaise: body.minAmountPaise,
         maxAmountPaise: body.maxAmountPaise ?? null,
-        description: body.description,
+        isActive: body.isActive,
+        description: body.description || null,
         steps: {
-          create: [{ sequence: 1, approverRole: body.approverRole, requiredApprovals: 1 }],
+          create: [
+            {
+              sequence: 1,
+              approverRole: body.approverRole,
+              specificUserId: body.specificUserId ?? null,
+              requiredApprovals: body.requiredApprovals,
+            },
+          ],
         },
       },
       include: { steps: true },
     });
     return sendSuccess(res, rule, 'Approval rule created.', 201);
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.patch('/approval-rules/:id', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    const schema = z.object({
+      name: z.string().min(2).optional(),
+      branchId: z.string().uuid().optional().nullable(),
+      departmentId: z.string().uuid().optional().nullable(),
+      minAmountPaise: z.number().int().min(0).optional(),
+      maxAmountPaise: z.number().int().positive().optional().nullable(),
+      approverRole: z.nativeEnum(UserRole).optional(),
+      specificUserId: z.string().uuid().optional().nullable(),
+      requiredApprovals: z.number().int().min(1).max(5).optional(),
+      isActive: z.boolean().optional(),
+      description: z.string().optional().nullable(),
+    });
+    const body = schema.parse(req.body);
+    const orgId = req.auth!.organizationId;
+    const id = String(req.params.id);
+
+    const existing = await prisma.approvalRule.findFirst({
+      where: { id, organizationId: orgId },
+      include: { steps: { orderBy: { sequence: 'asc' } } },
+    });
+    if (!existing) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Approval rule not found.');
+
+    const firstStep = existing.steps[0];
+    const nextConfig = {
+      orgId,
+      ruleId: id,
+      transactionType: existing.transactionType,
+      branchId: body.branchId !== undefined ? body.branchId : existing.branchId,
+      departmentId: body.departmentId !== undefined ? body.departmentId : existing.departmentId,
+      minAmountPaise: body.minAmountPaise ?? existing.minAmountPaise,
+      maxAmountPaise: body.maxAmountPaise !== undefined ? body.maxAmountPaise : existing.maxAmountPaise,
+      approverRole: body.approverRole ?? firstStep?.approverRole ?? UserRole.DEPARTMENT_MANAGER,
+      specificUserId: body.specificUserId !== undefined ? body.specificUserId : (firstStep?.specificUserId ?? null),
+      requiredApprovals: body.requiredApprovals ?? firstStep?.requiredApprovals ?? 1,
+      isActive: body.isActive ?? existing.isActive,
+    };
+
+    await validateApprovalRuleConfig(nextConfig);
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const rule = await tx.approvalRule.update({
+        where: { id },
+        data: {
+          ...(body.name !== undefined ? { name: body.name.trim() } : {}),
+          branchId: nextConfig.branchId,
+          departmentId: nextConfig.departmentId,
+          minAmountPaise: nextConfig.minAmountPaise,
+          maxAmountPaise: nextConfig.maxAmountPaise,
+          isActive: nextConfig.isActive,
+          ...(body.description !== undefined ? { description: body.description } : {}),
+        },
+      });
+      if (firstStep) {
+        await tx.approvalRuleStep.update({
+          where: { id: firstStep.id },
+          data: {
+            approverRole: nextConfig.approverRole,
+            specificUserId: nextConfig.specificUserId,
+            requiredApprovals: nextConfig.requiredApprovals,
+          },
+        });
+      }
+      await recordAuditEvent(tx, {
+        organizationId: orgId,
+        actorUserId: req.auth!.userId,
+        actorRole: req.auth!.role,
+        action: 'APPROVAL_RULE_UPDATE',
+        module: 'APPROVALS',
+        entityType: 'ApprovalRule',
+        entityId: id,
+        entityReference: rule.name,
+        requestId: res.locals.requestId as string,
+      });
+      return tx.approvalRule.findUnique({ where: { id }, include: { steps: true } });
+    });
+
+    return sendSuccess(res, updated, 'Approval rule updated.');
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.post('/approval-rules/:id/activate', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    const orgId = req.auth!.organizationId;
+    const id = String(req.params.id);
+    const existing = await prisma.approvalRule.findFirst({
+      where: { id, organizationId: orgId },
+      include: { steps: { orderBy: { sequence: 'asc' } } },
+    });
+    if (!existing) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Approval rule not found.');
+    const step = existing.steps[0];
+    await validateApprovalRuleConfig({
+      orgId,
+      ruleId: id,
+      transactionType: existing.transactionType,
+      branchId: existing.branchId,
+      departmentId: existing.departmentId,
+      minAmountPaise: existing.minAmountPaise,
+      maxAmountPaise: existing.maxAmountPaise,
+      approverRole: step?.approverRole ?? UserRole.DEPARTMENT_MANAGER,
+      specificUserId: step?.specificUserId ?? null,
+      requiredApprovals: step?.requiredApprovals ?? 1,
+      isActive: true,
+    });
+    const updated = await prisma.approvalRule.update({ where: { id }, data: { isActive: true } });
+    return sendSuccess(res, updated, 'Approval rule activated.');
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.post('/approval-rules/:id/deactivate', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    const updated = await prisma.approvalRule.updateMany({
+      where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
+      data: { isActive: false },
+    });
+    if (updated.count === 0) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Approval rule not found.');
+    return sendSuccess(res, { id: String(req.params.id) }, 'Approval rule deactivated.');
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.delete('/approval-rules/:id', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    const orgId = req.auth!.organizationId;
+    const id = String(req.params.id);
+    const existing = await prisma.approvalRule.findFirst({ where: { id, organizationId: orgId } });
+    if (!existing) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Approval rule not found.');
+    if (existing.isActive) {
+      throw new AppError(409, ERROR_CODES.CONFLICT, 'Deactivate the approval rule before deleting it.');
+    }
+    await prisma.approvalRule.delete({ where: { id } });
+    return sendSuccess(res, null, 'Approval rule deleted.');
   } catch (err) {
     next(err);
   }

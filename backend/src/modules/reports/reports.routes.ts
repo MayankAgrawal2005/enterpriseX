@@ -328,7 +328,7 @@ reportsRouter.get('/balance-sheet', async (req, res, next) => {
 
     const totalEquityPaise = baseEquityPaise + currentEarningsPaise;
 
-    return sendSuccess(res, {
+    const payload = {
       assets: assets.map((a) => ({ code: a.code, name: a.name, balancePaise: a.periodDebitPaise - a.periodCreditPaise })),
       liabilities: liabilities.map((l) => ({ code: l.code, name: l.name, balancePaise: l.periodCreditPaise - l.periodDebitPaise })),
       equity: equity.map((e) => ({ code: e.code, name: e.name, balancePaise: e.periodCreditPaise - e.periodDebitPaise })),
@@ -338,7 +338,37 @@ reportsRouter.get('/balance-sheet', async (req, res, next) => {
       totalEquityPaise,
       totalLiabilitiesAndEquityPaise: totalLiabilitiesPaise + totalEquityPaise,
       isBalanced: totalAssetsPaise === totalLiabilitiesPaise + totalEquityPaise,
-    });
+    };
+
+    if (req.query.format === 'pdf') {
+      const org = await prisma.organization.findUniqueOrThrow({ where: { id: req.auth!.organizationId } });
+      const pdf = await generateErpPdfBuffer({
+        organizationName: org.name,
+        title: 'BALANCE SHEET',
+        documentNumber: 'FIN-BS',
+        dateLabel: new Date().toISOString().slice(0, 10),
+        metadata: [{ label: 'Currency', value: 'INR' }],
+        columns: [
+          { header: 'Section / Account', width: 350 },
+          { header: 'Amount', width: 165, align: 'right' },
+        ],
+        rows: [
+          ...payload.assets.map((a) => [`Asset: ${a.code} — ${a.name}`, formatINR(a.balancePaise)]),
+          ['Total Assets', formatINR(totalAssetsPaise)],
+          ...payload.liabilities.map((l) => [`Liability: ${l.code} — ${l.name}`, formatINR(l.balancePaise)]),
+          ['Total Liabilities', formatINR(totalLiabilitiesPaise)],
+          ...payload.equity.map((e) => [`Equity: ${e.code} — ${e.name}`, formatINR(e.balancePaise)]),
+          ['Current Period Earnings', formatINR(currentEarningsPaise)],
+          ['Total Equity', formatINR(totalEquityPaise)],
+          ['Total Liabilities & Equity', formatINR(totalLiabilitiesPaise + totalEquityPaise)],
+        ],
+      });
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', 'attachment; filename="balance-sheet.pdf"');
+      return res.send(pdf);
+    }
+
+    return sendSuccess(res, payload);
   } catch (err) {
     next(err);
   }

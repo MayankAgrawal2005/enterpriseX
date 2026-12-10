@@ -82,6 +82,62 @@ financeRouter.post(
   }
 );
 
+financeRouter.patch(
+  '/accounts/:id',
+  requireRoles(UserRole.ERP_ADMIN, UserRole.FINANCE_OFFICER),
+  async (req, res, next) => {
+    try {
+      const schema = z.object({
+        name: z.string().min(2).optional(),
+        description: z.string().optional().nullable(),
+        allowManualPosting: z.boolean().optional(),
+        status: z.nativeEnum(RecordStatus).optional(),
+      });
+      const body = schema.parse(req.body);
+      const orgId = req.auth!.organizationId;
+      const existing = await prisma.account.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
+      });
+      if (!existing) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Account not found.');
+      if (existing.isControlAccount && body.allowManualPosting === true) {
+        throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Protected control accounts cannot allow manual posting.');
+      }
+      const updated = await prisma.account.update({
+        where: { id: existing.id },
+        data: body,
+      });
+      return sendSuccess(res, updated, 'Account updated.');
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+financeRouter.delete(
+  '/accounts/:id',
+  requireRoles(UserRole.ERP_ADMIN, UserRole.FINANCE_OFFICER),
+  async (req, res, next) => {
+    try {
+      const orgId = req.auth!.organizationId;
+      const existing = await prisma.account.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
+      });
+      if (!existing) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Account not found.');
+      if (existing.isControlAccount) {
+        throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Protected system control accounts cannot be deleted.');
+      }
+      const lineCount = await prisma.journalLine.count({ where: { accountId: existing.id } });
+      if (lineCount > 0) {
+        throw new AppError(409, ERROR_CODES.RECORD_IN_USE, 'Account has posted or draft journal lines and cannot be deleted.');
+      }
+      await prisma.account.delete({ where: { id: existing.id } });
+      return sendSuccess(res, null, 'Account deleted.');
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 // ============================================================================
 // JOURNAL ENTRIES & GENERAL LEDGER
 // ============================================================================
@@ -118,6 +174,7 @@ financeRouter.post(
         journalDate: z.string(),
         branchId: z.string().uuid().optional().nullable(),
         departmentId: z.string().uuid().optional().nullable(),
+        referenceNumber: z.string().max(80).optional().nullable(),
         description: z.string().min(2),
         submitForApproval: z.boolean().optional().default(true),
         lines: z
@@ -148,7 +205,27 @@ financeRouter.post(
         throw new AppError(422, ERROR_CODES.UNBALANCED_JOURNAL, 'Debit and credit totals must be equal.');
       }
 
+      const accountIds = Array.from(new Set(body.lines.map((l) => l.accountId)));
+      const accounts = await prisma.account.findMany({
+        where: { id: { in: accountIds }, organizationId: orgId, status: RecordStatus.ACTIVE },
+      });
+      if (accounts.length !== accountIds.length) {
+        throw new AppError(400, ERROR_CODES.VALIDATION_ERROR, 'All journal accounts must be active and belong to your organization.');
+      }
+      const blockedAccount = accounts.find((a) => a.isControlAccount || !a.allowManualPosting);
+      if (blockedAccount) {
+        throw new AppError(
+          403,
+          ERROR_CODES.FORBIDDEN,
+          `Manual posting is not permitted on control/restricted account ${blockedAccount.code} (${blockedAccount.name}).`
+        );
+      }
+
       const jDate = new Date(body.journalDate);
+      const fullDescription = body.referenceNumber?.trim()
+        ? `[${body.referenceNumber.trim()}] ${body.description.trim()}`
+        : body.description.trim();
+
       const created = await prisma.$transaction(async (tx) => {
         const period = await tx.financialPeriod.findFirst({
           where: {
@@ -172,7 +249,7 @@ financeRouter.post(
             branchId: body.branchId || null,
             departmentId: body.departmentId || null,
             referenceType: 'MANUAL_JOURNAL',
-            description: body.description,
+            description: fullDescription,
             totalDebitPaise: totalDebit,
             totalCreditPaise: totalCredit,
             status: body.submitForApproval ? JournalStatus.PENDING_APPROVAL : JournalStatus.DRAFT,
@@ -180,7 +257,7 @@ financeRouter.post(
             createdByUserId: req.auth!.userId,
             lines: { create: body.lines },
           },
-          include: { lines: true },
+          include: { lines: { include: { account: { select: { code: true, name: true } } } } },
         });
 
         if (body.submitForApproval) {
@@ -201,6 +278,64 @@ financeRouter.post(
       });
 
       return sendSuccess(res, created, 'Journal entry created.', 201);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+financeRouter.post(
+  '/journals/:id/submit',
+  requireRoles(UserRole.ERP_ADMIN, UserRole.FINANCE_OFFICER),
+  async (req, res, next) => {
+    try {
+      const orgId = req.auth!.organizationId;
+      const updated = await prisma.$transaction(async (tx) => {
+        const j = await tx.journalEntry.findFirst({
+          where: { id: String(req.params.id), organizationId: orgId },
+        });
+        if (!j) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Journal entry not found.');
+        if (j.status !== JournalStatus.DRAFT && j.status !== JournalStatus.REJECTED) {
+          throw new AppError(409, ERROR_CODES.INVALID_STATE_TRANSITION, 'Only draft or rejected journals can be submitted for approval.');
+        }
+        const nextJ = await tx.journalEntry.update({
+          where: { id: j.id },
+          data: { status: JournalStatus.PENDING_APPROVAL },
+        });
+        await createApprovalRequestForTransaction(tx, {
+          organizationId: orgId,
+          transactionType: ApprovalTransactionType.MANUAL_JOURNAL,
+          entityId: j.id,
+          entityReference: j.journalNumber,
+          requestedByUserId: req.auth!.userId,
+          branchId: j.branchId,
+          departmentId: j.departmentId,
+          amountPaise: j.totalDebitPaise,
+          requestId: res.locals.requestId as string,
+        });
+        return nextJ;
+      });
+      return sendSuccess(res, updated, 'Journal submitted for approval.');
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+financeRouter.delete(
+  '/journals/:id',
+  requireRoles(UserRole.ERP_ADMIN, UserRole.FINANCE_OFFICER),
+  async (req, res, next) => {
+    try {
+      const j = await prisma.journalEntry.findFirst({
+        where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
+      });
+      if (!j) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Journal entry not found.');
+      if (j.status !== JournalStatus.DRAFT) {
+        throw new AppError(409, ERROR_CODES.INVALID_STATE_TRANSITION, 'Only draft journals can be deleted. Posted journals must be reversed.');
+      }
+      await prisma.journalEntry.delete({ where: { id: j.id } });
+      return sendSuccess(res, null, 'Draft journal deleted.');
     } catch (err) {
       next(err);
     }
@@ -1480,13 +1615,28 @@ financeRouter.post(
         description: z.string().optional(),
       });
       const body = schema.parse(req.body);
+      const startDate = new Date(body.startDate);
+      const endDate = new Date(body.endDate);
+      if (endDate <= startDate) {
+        throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Period end date must be after start date.');
+      }
+      const overlap = await prisma.financialPeriod.findFirst({
+        where: {
+          organizationId: req.auth!.organizationId,
+          startDate: { lt: endDate },
+          endDate: { gt: startDate },
+        },
+      });
+      if (overlap) {
+        throw new AppError(409, ERROR_CODES.CONFLICT, `Financial period overlaps with existing period "${overlap.name}".`);
+      }
       const created = await prisma.financialPeriod.create({
         data: {
           organizationId: req.auth!.organizationId,
           name: body.name,
           fiscalYear: body.fiscalYear,
-          startDate: new Date(body.startDate),
-          endDate: new Date(body.endDate),
+          startDate,
+          endDate,
           description: body.description || null,
         },
       });
@@ -1512,8 +1662,12 @@ financeRouter.post(
       if (unposted > 0) {
         throw new AppError(409, ERROR_CODES.CONFLICT, `Cannot close period: ${unposted} unposted journal(s) remain.`);
       }
+      const period = await prisma.financialPeriod.findFirst({
+        where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
+      });
+      if (!period) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Financial period not found.');
       const updated = await prisma.financialPeriod.update({
-        where: { id: String(req.params.id) },
+        where: { id: period.id },
         data: { status: FinancialPeriodStatus.CLOSED, closedAt: new Date(), closedByUserId: req.auth!.userId },
       });
       return sendSuccess(res, updated, 'Financial period closed.');
@@ -1560,9 +1714,17 @@ financeRouter.post(
         description: z.string().optional(),
       });
       const body = schema.parse(req.body);
+      const orgId = req.auth!.organizationId;
+      const [branch, dept] = await Promise.all([
+        prisma.branch.findFirst({ where: { id: body.branchId, organizationId: orgId } }),
+        prisma.department.findFirst({ where: { id: body.departmentId, organizationId: orgId } }),
+      ]);
+      if (!branch || !dept) {
+        throw new AppError(400, ERROR_CODES.VALIDATION_ERROR, 'Selected branch or department does not belong to your organization.');
+      }
       const created = await prisma.departmentBudget.create({
         data: {
-          organizationId: req.auth!.organizationId,
+          organizationId: orgId,
           ...body,
           startDate: new Date(body.startDate),
           endDate: new Date(body.endDate),
@@ -1570,6 +1732,30 @@ financeRouter.post(
         },
       });
       return sendSuccess(res, created, 'Department budget created.', 201);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+financeRouter.patch(
+  '/budgets/:id',
+  requireRoles(UserRole.ERP_ADMIN, UserRole.DEPARTMENT_MANAGER, UserRole.FINANCE_OFFICER),
+  async (req, res, next) => {
+    try {
+      const schema = z.object({
+        name: z.string().min(2).optional(),
+        allocatedPaise: z.number().int().positive().optional(),
+        description: z.string().optional().nullable(),
+        status: z.nativeEnum(RecordStatus).optional(),
+      });
+      const body = schema.parse(req.body);
+      const updated = await prisma.departmentBudget.updateMany({
+        where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
+        data: body,
+      });
+      if (updated.count === 0) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Department budget not found.');
+      return sendSuccess(res, { id: String(req.params.id) }, 'Department budget updated.');
     } catch (err) {
       next(err);
     }
