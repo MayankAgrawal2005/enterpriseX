@@ -1,0 +1,32 @@
+{
+  "info": {
+    "name": "EnterpriseX ERP API v1",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "EnterpriseX Integrated ERP API Collection (Use environment variables; no hardcoded secrets)."
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:4000/api/v1" },
+    { "key": "demoEmail", "value": "admin@enterprisex.com" },
+    { "key": "demoPassword", "value": "{{DEMO_PASSWORD}}" }
+  ],
+  "item": [
+    {
+      "name": "Auth - Login",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/auth/login",
+        "body": { "mode": "raw", "raw": "{\"email\":\"{{demoEmail}}\",\"password\":\"{{demoPassword}}\"}" }
+      }
+    },
+    { "name": "Master - List Products", "request": { "method": "GET", "url": "{{baseUrl}}/master/products" } },
+    { "name": "Master - List Vendors", "request": { "method": "GET", "url": "{{baseUrl}}/master/vendors" } },
+    { "name": "Master - List Customers", "request": { "method": "GET", "url": "{{baseUrl}}/master/customers" } },
+    { "name": "Procurement - List POs", "request": { "method": "GET", "url": "{{baseUrl}}/procurement/purchase-orders" } },
+    { "name": "Inventory - Stock Overview", "request": { "method": "GET", "url": "{{baseUrl}}/inventory/stock" } },
+    { "name": "Sales - List Sales Orders", "request": { "method": "GET", "url": "{{baseUrl}}/sales/orders" } },
+    { "name": "Approvals - Pending Queue", "request": { "method": "GET", "url": "{{baseUrl}}/approvals?status=PENDING" } },
+    { "name": "Finance - Trial Balance", "request": { "method": "GET", "url": "{{baseUrl}}/reports/trial-balance" } },
+    { "name": "AI - Replenishment Agent", "request": { "method": "POST", "url": "{{baseUrl}}/ai/agent-runs/replenishment" } }
+  ]
+}

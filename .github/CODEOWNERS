@@ -1,0 +1,7 @@
+# EnterpriseX Domain Governance & Code Owners
+* @MayankAgrawal2005
+/backend/prisma/ @MayankAgrawal2005
+/backend/src/modules/finance/ @MayankAgrawal2005
+/backend/src/modules/ai/ @MayankAgrawal2005
+/python-service/prompts/ @MayankAgrawal2005
+/.github/workflows/ @MayankAgrawal2005

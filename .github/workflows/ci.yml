@@ -1,0 +1,42 @@
+name: EnterpriseX CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  node-quality-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm install
+      - run: npm run build --workspace=packages/shared
+      - run: npx prisma validate --schema=backend/prisma/schema.prisma
+      - run: npx prisma generate --schema=backend/prisma/schema.prisma
+      - run: npm run typecheck
+      - run: npm run test --workspace=backend
+      - run: npm run test --workspace=frontend
+      - run: npm run build --workspace=backend
+      - run: npm run build --workspace=frontend
+
+  python-and-ai-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python dependencies
+        run: pip install -r python-service/requirements.txt
+      - name: Run Python pytest
+        working-directory: python-service
+        run: pytest -v
+      - name: Run AI 40+ case evaluation suite
+        working-directory: python-service
+        run: pytest evaluations/test_ai_eval_40.py -v

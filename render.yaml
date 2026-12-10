@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: enterprisex-backend
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build --workspace=packages/shared && npx prisma generate --schema=backend/prisma/schema.prisma && npm run build --workspace=backend
+    startCommand: node backend/dist/server.js
+    healthCheckPath: /health/live
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: WORKER_MODE
+        value: embedded
+
+  - type: web
+    name: enterprisex-python
+    runtime: python
+    plan: free
+    rootDir: python-service
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health/live
+    envVars:
+      - key: APP_ENV
+        value: production

@@ -1,0 +1,41 @@
+# Environment files
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Dependencies & Build outputs
+node_modules/
+**/node_modules/
+.next/
+**/.next/
+dist/
+**/dist/
+build/
+**/build/
+coverage/
+**/coverage/
+.pytest_cache/
+**/__pycache__/
+*.pyc
+.venv/
+**/.venv/
+playwright-report/
+test-results/
+
+# Logs & Backups
+*.log
+*.dump
+*.backup
+*.sql.gz
+
+# Local uploads & storage
+uploads/
+private-documents/
+local-storage/
+
+# OS & Editor
+.DS_Store
+Thumbs.db

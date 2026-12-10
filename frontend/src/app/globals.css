@@ -1,0 +1,57 @@
+@import "tailwindcss";
+
+:root {
+  --bg-cream: #F7F4EB;
+  --bg-card: #FFFFFF;
+  --bg-secondary: #EFEADF;
+  --primary-blue: #24465F;
+  --secondary-emerald: #287D64;
+  --soft-mint: #E4F1E9;
+  --muted-gold: #C5A46D;
+  --text-primary: #202C36;
+  --text-secondary: #64748B;
+  --border-cream: #E4E0D6;
+}
+
+body {
+  background-color: var(--bg-cream);
+  color: var(--text-primary);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.ex-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-cream);
+  border-radius: 12px;
+  box-shadow: 0 2px 10px rgba(32, 44, 54, 0.04);
+}
+
+.ex-btn-primary {
+  background-color: var(--primary-blue);
+  color: #FFFFFF;
+  border-radius: 8px;
+  transition: background-color 150ms ease, transform 100ms ease;
+}
+
+.ex-btn-primary:hover:not(:disabled) {
+  background-color: #1c374b;
+}
+
+.ex-btn-emerald {
+  background-color: var(--secondary-emerald);
+  color: #FFFFFF;
+  border-radius: 8px;
+  transition: background-color 150ms ease;
+}
+
+.ex-btn-emerald:hover:not(:disabled) {
+  background-color: #206652;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

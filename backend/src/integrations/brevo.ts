@@ -1,0 +1,94 @@
+import { env } from '../config/env';
+import { prisma } from '../config/prisma';
+import { EmailDeliveryStatus } from '@prisma/client';
+
+export interface SendEmailInput {
+  organizationId: string;
+  eventType: string;
+  recipient: string;
+  templateName: string;
+  subject: string;
+  htmlContent: string;
+  relatedRecordId?: string;
+}
+
+export async function sendTransactionalEmail(input: SendEmailInput): Promise<{
+  status: EmailDeliveryStatus;
+  messageId?: string;
+  error?: string;
+}> {
+  const log = await prisma.emailDeliveryLog.create({
+    data: {
+      organizationId: input.organizationId,
+      eventType: input.eventType,
+      recipient: input.recipient,
+      templateName: input.templateName,
+      relatedRecordId: input.relatedRecordId,
+      provider: 'brevo',
+      status: EmailDeliveryStatus.QUEUED,
+      attempts: 0,
+    },
+  });
+
+  if (!env.BREVO_API_KEY) {
+    await prisma.emailDeliveryLog.update({
+      where: { id: log.id },
+      data: {
+        status: EmailDeliveryStatus.FAILED,
+        attempts: 1,
+        lastAttemptAt: new Date(),
+        sanitizedError: 'BREVO_API_KEY is not configured.',
+      },
+    });
+    return { status: EmailDeliveryStatus.FAILED, error: 'Email provider is not configured.' };
+  }
+
+  try {
+    await prisma.emailDeliveryLog.update({
+      where: { id: log.id },
+      data: { status: EmailDeliveryStatus.SENDING, attempts: 1, lastAttemptAt: new Date() },
+    });
+
+    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': env.BREVO_API_KEY,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        sender: { name: env.EMAIL_FROM_NAME, email: env.EMAIL_FROM },
+        to: [{ email: input.recipient }],
+        subject: input.subject,
+        htmlContent: input.htmlContent,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+
+    if (!response.ok) {
+      const errText = `Brevo HTTP ${response.status}`;
+      await prisma.emailDeliveryLog.update({
+        where: { id: log.id },
+        data: { status: EmailDeliveryStatus.FAILED, sanitizedError: errText },
+      });
+      return { status: EmailDeliveryStatus.FAILED, error: errText };
+    }
+
+    const body = (await response.json()) as { messageId?: string };
+    await prisma.emailDeliveryLog.update({
+      where: { id: log.id },
+      data: {
+        status: EmailDeliveryStatus.ACCEPTED,
+        providerMessageId: body.messageId ?? null,
+      },
+    });
+    return { status: EmailDeliveryStatus.ACCEPTED, messageId: body.messageId };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Email request failed';
+    await prisma.emailDeliveryLog.update({
+      where: { id: log.id },
+      data: { status: EmailDeliveryStatus.FAILED, sanitizedError: msg.slice(0, 200) },
+    });
+    return { status: EmailDeliveryStatus.FAILED, error: 'Email provider is temporarily unavailable.' };
+  }
+}
