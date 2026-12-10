@@ -21,7 +21,7 @@ const loginSchema = z.object({
   rememberMe: z.boolean().optional().default(false),
 });
 
-function signAccessToken(user: { id: string; organizationId: string; role: string }) {
+function signAccessToken(user: { id: string; organizationId: string | null; role: string }) {
   return jwt.sign(
     { sub: user.id, orgId: user.organizationId, role: user.role },
     env.JWT_ACCESS_SECRET,
@@ -55,7 +55,7 @@ authRouter.post('/login', loginRateLimiter, async (req, res, next) => {
     const user = await prisma.user.findUnique({
       where: { email },
       include: {
-        organization: { select: { id: true, name: true, code: true, baseCurrency: true } },
+        organization: { select: { id: true, name: true, code: true, baseCurrency: true, lifecycleStatus: true } },
         primaryBranch: { select: { id: true, name: true, code: true } },
         primaryDepartment: { select: { id: true, name: true, code: true } },
         branchAccess: { select: { branchId: true } },
@@ -66,6 +66,29 @@ authRouter.post('/login', loginRateLimiter, async (req, res, next) => {
 
     if (!user || !user.passwordHash) {
       throw new AppError(401, ERROR_CODES.UNAUTHORIZED, 'Invalid email or password.');
+    }
+
+    if (user.role !== 'PLATFORM_SUPER_ADMIN') {
+      if (!user.organization) {
+        throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Organization membership is missing.');
+      }
+      if (user.organization.lifecycleStatus === 'SUSPENDED') {
+        throw new AppError(
+          403,
+          ERROR_CODES.FORBIDDEN,
+          'Your organization account is currently suspended. Please contact your organization administrator or EnterpriseX support.'
+        );
+      }
+      if (user.organization.lifecycleStatus === 'INACTIVE') {
+        throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Your organization account is currently inactive.');
+      }
+      if (user.organization.lifecycleStatus === 'PENDING_ACTIVATION') {
+        throw new AppError(
+          403,
+          ERROR_CODES.FORBIDDEN,
+          'Your organization account is pending activation. Please use your activation link.'
+        );
+      }
     }
 
     if (user.invitationStatus !== InvitationStatus.ACCEPTED) {
@@ -79,17 +102,30 @@ authRouter.post('/login', loginRateLimiter, async (req, res, next) => {
     const valid = await bcrypt.compare(body.password, user.passwordHash);
     if (!valid) {
       await prisma.$transaction(async (tx) => {
-        await recordAuditEvent(tx, {
-          organizationId: user.organizationId,
-          actorUserId: user.id,
-          actorRole: user.role,
-          action: 'FAILED_LOGIN',
-          module: 'AUTH',
-          entityType: 'User',
-          entityId: user.id,
-          entityReference: user.email,
-          requestId: res.locals.requestId as string,
-        });
+        if (user.organizationId) {
+          await recordAuditEvent(tx, {
+            organizationId: user.organizationId,
+            actorUserId: user.id,
+            actorRole: user.role,
+            action: 'FAILED_LOGIN',
+            module: 'AUTH',
+            entityType: 'User',
+            entityId: user.id,
+            entityReference: user.email,
+            requestId: res.locals.requestId as string,
+          });
+        } else {
+          await tx.platformAuditEvent.create({
+            data: {
+              actorUserId: user.id,
+              actorEmail: user.email,
+              action: 'FAILED_LOGIN',
+              entityType: 'User',
+              entityReference: user.email,
+              requestId: res.locals.requestId as string,
+            },
+          });
+        }
       });
       throw new AppError(401, ERROR_CODES.UNAUTHORIZED, 'Invalid email or password.');
     }
@@ -112,17 +148,30 @@ authRouter.post('/login', loginRateLimiter, async (req, res, next) => {
         where: { id: user.id },
         data: { lastLoginAt: new Date() },
       });
-      await recordAuditEvent(tx, {
-        organizationId: user.organizationId,
-        actorUserId: user.id,
-        actorRole: user.role,
-        action: 'LOGIN',
-        module: 'AUTH',
-        entityType: 'User',
-        entityId: user.id,
-        entityReference: user.email,
-        requestId: res.locals.requestId as string,
-      });
+      if (user.organizationId) {
+        await recordAuditEvent(tx, {
+          organizationId: user.organizationId,
+          actorUserId: user.id,
+          actorRole: user.role,
+          action: 'LOGIN',
+          module: 'AUTH',
+          entityType: 'User',
+          entityId: user.id,
+          entityReference: user.email,
+          requestId: res.locals.requestId as string,
+        });
+      } else {
+        await tx.platformAuditEvent.create({
+          data: {
+            actorUserId: user.id,
+            actorEmail: user.email,
+            action: 'LOGIN',
+            entityType: 'User',
+            entityReference: user.email,
+            requestId: res.locals.requestId as string,
+          },
+        });
+      }
     });
 
     setAuthCookies(res, accessToken, rawRefreshToken, body.rememberMe);
@@ -131,6 +180,7 @@ authRouter.post('/login', loginRateLimiter, async (req, res, next) => {
       res,
       {
         accessToken,
+        redirectPath: user.role === 'PLATFORM_SUPER_ADMIN' ? '/platform/dashboard' : '/dashboard',
         user: {
           id: user.id,
           employeeCode: user.employeeCode,
@@ -166,7 +216,13 @@ authRouter.post('/refresh', async (req, res, next) => {
     const tokenHash = sha256Hex(rawRefresh);
     const session = await prisma.refreshSession.findUnique({
       where: { tokenHash },
-      include: { user: true },
+      include: {
+        user: {
+          include: {
+            organization: { select: { lifecycleStatus: true } },
+          },
+        },
+      },
     });
 
     if (!session || session.revokedAt || session.expiresAt < new Date()) {
@@ -175,6 +231,24 @@ authRouter.post('/refresh', async (req, res, next) => {
 
     if (session.user.accountStatus !== AccountStatus.ACTIVE) {
       throw new AppError(401, ERROR_CODES.UNAUTHORIZED, 'Account is inactive.');
+    }
+
+    if (
+      session.user.role !== 'PLATFORM_SUPER_ADMIN' &&
+      session.user.organization?.lifecycleStatus === 'SUSPENDED'
+    ) {
+      throw new AppError(
+        403,
+        ERROR_CODES.FORBIDDEN,
+        'Your organization account is currently suspended. Please contact your organization administrator or EnterpriseX support.'
+      );
+    }
+
+    if (
+      session.user.role !== 'PLATFORM_SUPER_ADMIN' &&
+      session.user.organization?.lifecycleStatus !== 'ACTIVE'
+    ) {
+      throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Your organization account is not active.');
     }
 
     const newRawRefresh = generateOpaqueToken(32);
@@ -215,17 +289,30 @@ authRouter.post('/logout', authenticate, async (req, res, next) => {
     }
     if (req.auth) {
       await prisma.$transaction(async (tx) => {
-        await recordAuditEvent(tx, {
-          organizationId: req.auth!.organizationId,
-          actorUserId: req.auth!.userId,
-          actorRole: req.auth!.role,
-          action: 'LOGOUT',
-          module: 'AUTH',
-          entityType: 'User',
-          entityId: req.auth!.userId,
-          entityReference: req.auth!.email,
-          requestId: res.locals.requestId as string,
-        });
+        if (req.auth!.organizationId) {
+          await recordAuditEvent(tx, {
+            organizationId: req.auth!.organizationId,
+            actorUserId: req.auth!.userId,
+            actorRole: req.auth!.role,
+            action: 'LOGOUT',
+            module: 'AUTH',
+            entityType: 'User',
+            entityId: req.auth!.userId,
+            entityReference: req.auth!.email,
+            requestId: res.locals.requestId as string,
+          });
+        } else {
+          await tx.platformAuditEvent.create({
+            data: {
+              actorUserId: req.auth!.userId,
+              actorEmail: req.auth!.email,
+              action: 'LOGOUT',
+              entityType: 'User',
+              entityReference: req.auth!.email,
+              requestId: res.locals.requestId as string,
+            },
+          });
+        }
       });
     }
     res.clearCookie('access_token', { path: '/' });
@@ -332,16 +419,29 @@ authRouter.post('/change-password', authenticate, async (req, res, next) => {
         where: { userId: user.id, revokedAt: null },
         data: { revokedAt: new Date() },
       });
-      await recordAuditEvent(tx, {
-        organizationId: user.organizationId,
-        actorUserId: user.id,
-        actorRole: user.role,
-        action: 'CHANGE_PASSWORD',
-        module: 'AUTH',
-        entityType: 'User',
-        entityId: user.id,
-        requestId: res.locals.requestId as string,
-      });
+      if (user.organizationId) {
+        await recordAuditEvent(tx, {
+          organizationId: user.organizationId,
+          actorUserId: user.id,
+          actorRole: user.role,
+          action: 'CHANGE_PASSWORD',
+          module: 'AUTH',
+          entityType: 'User',
+          entityId: user.id,
+          requestId: res.locals.requestId as string,
+        });
+      } else {
+        await tx.platformAuditEvent.create({
+          data: {
+            actorUserId: user.id,
+            actorEmail: user.email,
+            action: 'CHANGE_PASSWORD',
+            entityType: 'User',
+            entityReference: user.email,
+            requestId: res.locals.requestId as string,
+          },
+        });
+      }
     });
 
     return sendSuccess(res, null, 'Password updated. Other active sessions have been revoked.');
@@ -365,15 +465,17 @@ authRouter.post('/forgot-password', loginRateLimiter, async (req, res, next) => 
         },
       });
       const resetLink = `${env.APP_URL}/reset-password?token=${rawToken}`;
-      await sendTransactionalEmail({
-        organizationId: user.organizationId,
-        eventType: 'PASSWORD_RESET',
-        recipient: user.email,
-        templateName: 'password_reset',
-        subject: 'EnterpriseX Password Reset Request',
-        htmlContent: `<p>Hello ${user.fullName},</p><p>Click <a href="${resetLink}">here</a> to reset your password. This link expires in 1 hour.</p>`,
-        relatedRecordId: user.id,
-      });
+      if (user.organizationId) {
+        await sendTransactionalEmail({
+          organizationId: user.organizationId,
+          eventType: 'PASSWORD_RESET',
+          recipient: user.email,
+          templateName: 'password_reset',
+          subject: 'EnterpriseX Password Reset Request',
+          htmlContent: `<p>Hello ${user.fullName},</p><p>Click <a href="${resetLink}">here</a> to reset your password. This link expires in 1 hour.</p>`,
+          relatedRecordId: user.id,
+        });
+      }
     }
 
     return sendSuccess(
@@ -434,12 +536,31 @@ authRouter.get('/activate-account', async (req, res, next) => {
     }
     const inv = await prisma.staffInvitation.findUnique({
       where: { tokenHash: sha256Hex(token) },
-      include: { user: { select: { fullName: true, email: true } } },
+      include: {
+        user: {
+          select: {
+            fullName: true,
+            email: true,
+            organization: { select: { name: true, code: true, lifecycleStatus: true } },
+          },
+        },
+      },
     });
     if (!inv || inv.status !== InvitationStatus.PENDING || inv.expiresAt < new Date()) {
       throw new AppError(400, ERROR_CODES.VALIDATION_ERROR, 'Invitation link is invalid or expired.');
     }
-    return sendSuccess(res, { fullName: inv.user.fullName, email: inv.user.email });
+    if (inv.user.organization?.lifecycleStatus === 'SUSPENDED') {
+      throw new AppError(
+        403,
+        ERROR_CODES.FORBIDDEN,
+        'Your organization account is currently suspended. Please contact your organization administrator or EnterpriseX support.'
+      );
+    }
+    return sendSuccess(res, {
+      fullName: inv.user.fullName,
+      email: inv.user.email,
+      companyName: inv.user.organization?.name ?? null,
+    });
   } catch (err) {
     next(err);
   }
@@ -454,9 +575,23 @@ authRouter.post('/activate-account', async (req, res, next) => {
     const body = schema.parse(req.body);
     const inv = await prisma.staffInvitation.findUnique({
       where: { tokenHash: sha256Hex(body.token) },
+      include: {
+        user: {
+          include: {
+            organization: { select: { id: true, name: true, lifecycleStatus: true } },
+          },
+        },
+      },
     });
     if (!inv || inv.status !== InvitationStatus.PENDING || inv.expiresAt < new Date()) {
       throw new AppError(400, ERROR_CODES.VALIDATION_ERROR, 'Invitation link is invalid or expired.');
+    }
+    if (inv.user.organization?.lifecycleStatus === 'SUSPENDED') {
+      throw new AppError(
+        403,
+        ERROR_CODES.FORBIDDEN,
+        'Your organization account is currently suspended. Please contact your organization administrator or EnterpriseX support.'
+      );
     }
 
     const passwordHash = await bcrypt.hash(body.newPassword, 10);
@@ -473,6 +608,29 @@ authRouter.post('/activate-account', async (req, res, next) => {
           accountStatus: AccountStatus.ACTIVE,
         },
       });
+      if (
+        inv.user.organizationId &&
+        inv.user.organization?.lifecycleStatus === 'PENDING_ACTIVATION'
+      ) {
+        await tx.organization.update({
+          where: { id: inv.user.organizationId },
+          data: {
+            lifecycleStatus: 'ACTIVE',
+            activationDate: new Date(),
+          },
+        });
+        await tx.platformAuditEvent.create({
+          data: {
+            actorUserId: inv.userId,
+            actorEmail: inv.user.email,
+            organizationId: inv.user.organizationId,
+            action: 'ORGANIZATION_ACTIVATED',
+            entityType: 'Organization',
+            entityReference: inv.user.organization.name,
+            requestId: res.locals.requestId as string,
+          },
+        });
+      }
     });
 
     return sendSuccess(res, null, 'Account activated successfully. Please sign in.');

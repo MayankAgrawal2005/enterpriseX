@@ -223,8 +223,8 @@ describeDb('EnterpriseX Full-Stack DB Integration Tests (Isolated Test DB)', () 
     expect(grnFailRes.status).toBe(500);
 
     // Verify full rollback: chair stock is still 10
-    const balAfterRollback = await prisma.inventoryBalance.findUniqueOrThrow({
-      where: { organizationId_productId_warehouseId: { organizationId: chair.organizationId, productId: chair.id, warehouseId: wh.id } },
+    const balAfterRollback = await prisma.inventoryBalance.findFirstOrThrow({
+      where: { organizationId: chair.organizationId, productId: chair.id, variantId: null, warehouseId: wh.id },
     });
     expect(Number(balAfterRollback.onHandQuantity)).toBe(10);
 
@@ -249,8 +249,8 @@ describeDb('EnterpriseX Full-Stack DB Integration Tests (Isolated Test DB)', () 
       .set('Cookie', cookies['warehouse@enterprisex.com']);
     expect(dupGrnPost.status).toBe(409);
 
-    const balAfterGrn = await prisma.inventoryBalance.findUniqueOrThrow({
-      where: { organizationId_productId_warehouseId: { organizationId: chair.organizationId, productId: chair.id, warehouseId: wh.id } },
+    const balAfterGrn = await prisma.inventoryBalance.findFirstOrThrow({
+      where: { organizationId: chair.organizationId, productId: chair.id, variantId: null, warehouseId: wh.id },
     });
     expect(Number(balAfterGrn.onHandQuantity)).toBe(20);
 
@@ -465,8 +465,8 @@ describeDb('EnterpriseX Full-Stack DB Integration Tests (Isolated Test DB)', () 
     const statuses = [r1.status, r2.status].sort();
     expect(statuses).toEqual([200, 409]);
 
-    const bal = await prisma.inventoryBalance.findUniqueOrThrow({
-      where: { organizationId_productId_warehouseId: { organizationId: table.organizationId, productId: table.id, warehouseId: wh.id } },
+    const bal = await prisma.inventoryBalance.findFirstOrThrow({
+      where: { organizationId: table.organizationId, productId: table.id, variantId: null, warehouseId: wh.id },
     });
     expect(Number(bal.reservedQuantity)).toBe(4);
     expect(Number(bal.onHandQuantity) - Number(bal.reservedQuantity)).toBe(1);

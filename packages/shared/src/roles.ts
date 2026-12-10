@@ -1,4 +1,5 @@
 export const RoleEnum = {
+  PLATFORM_SUPER_ADMIN: 'PLATFORM_SUPER_ADMIN',
   ERP_ADMIN: 'ERP_ADMIN',
   PROCUREMENT_OFFICER: 'PROCUREMENT_OFFICER',
   WAREHOUSE_OPERATOR: 'WAREHOUSE_OPERATOR',
@@ -9,7 +10,17 @@ export const RoleEnum = {
 
 export type UserRole = (typeof RoleEnum)[keyof typeof RoleEnum];
 
+export const ORG_ASSIGNABLE_ROLES = [
+  'ERP_ADMIN',
+  'PROCUREMENT_OFFICER',
+  'WAREHOUSE_OPERATOR',
+  'SALES_USER',
+  'FINANCE_OFFICER',
+  'DEPARTMENT_MANAGER',
+] as const;
+
 export const ROLE_DISPLAY_NAMES: Record<UserRole, string> = {
+  PLATFORM_SUPER_ADMIN: 'Platform Super Administrator',
   ERP_ADMIN: 'ERP Administrator',
   PROCUREMENT_OFFICER: 'Procurement Officer',
   WAREHOUSE_OPERATOR: 'Warehouse Operator',

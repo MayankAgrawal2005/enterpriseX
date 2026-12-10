@@ -27,8 +27,8 @@ export interface CurrentUser {
   email: string;
   phone: string | null;
   role: UserRole;
-  organizationId: string;
-  organization: { id: string; name: string; code: string; baseCurrency: string };
+  organizationId: string | null;
+  organization: { id: string; name: string; code: string; baseCurrency: string } | null;
   primaryBranch: { id: string; name: string; code: string } | null;
   primaryDepartment: { id: string; name: string; code: string } | null;
   approvalLimitPaise: number | null;
@@ -57,9 +57,14 @@ export function AppShell({
     retry: false,
   });
 
+  const isPlatformAdmin = user?.role === 'PLATFORM_SUPER_ADMIN';
+
   const { data: notifData } = useQuery({
-    queryKey: QUERY_KEYS.notifications,
-    queryFn: () => apiFetch<{ items: Array<{ id: string }>; unreadCount: number }>('/notifications'),
+    queryKey: [isPlatformAdmin ? 'platform-notifications' : QUERY_KEYS.notifications],
+    queryFn: () =>
+      apiFetch<{ items: Array<{ id: string }>; unreadCount: number }>(
+        isPlatformAdmin ? '/platform/notifications' : '/notifications'
+      ),
     enabled: Boolean(user),
     refetchInterval: 30_000,
   });
@@ -67,8 +72,16 @@ export function AppShell({
   React.useEffect(() => {
     if (!isLoading && (isError || !user)) {
       router.replace('/login');
+      return;
     }
-  }, [isLoading, isError, user, router]);
+    if (user) {
+      if (user.role === 'PLATFORM_SUPER_ADMIN' && !pathname.startsWith('/platform')) {
+        router.replace('/platform/dashboard');
+      } else if (user.role !== 'PLATFORM_SUPER_ADMIN' && pathname.startsWith('/platform')) {
+        router.replace('/dashboard');
+      }
+    }
+  }, [isLoading, isError, user, pathname, router]);
 
   async function handleLogout() {
     try {
@@ -108,13 +121,16 @@ export function AppShell({
         }`}
       >
         <div className="h-16 px-4 flex items-center justify-between border-b border-[#E4E0D6]">
-          <Link href="/dashboard" className="flex items-center gap-2.5 overflow-hidden">
+          <Link
+            href={isPlatformAdmin ? '/platform/dashboard' : '/dashboard'}
+            className="flex items-center gap-2.5 overflow-hidden"
+          >
             <EnterpriseLogo className="h-8 w-8 shrink-0" />
             {!collapsed && (
               <div className="leading-tight">
                 <span className="font-bold text-base text-[#24465F] block">EnterpriseX</span>
                 <span className="text-[10px] text-[#64748B] uppercase tracking-wider">
-                  {user.organization.code}
+                  {isPlatformAdmin ? 'PLATFORM' : user.organization?.code || 'ORG'}
                 </span>
               </div>
             )}
@@ -162,9 +178,17 @@ export function AppShell({
         </nav>
 
         {!collapsed && (
-          <div className="p-3 border-t border-[#E4E0D6] text-xs text-[#64748B]">
-            <div className="font-medium text-[#202C36] truncate">{user.fullName}</div>
-            <div>{ROLE_DISPLAY_NAMES[user.role]}</div>
+          <div className="p-3 border-t border-[#E4E0D6] space-y-2 text-xs text-[#64748B]">
+            <div>
+              <div className="font-medium text-[#202C36] truncate">{user.fullName}</div>
+              <div>{ROLE_DISPLAY_NAMES[user.role]}</div>
+            </div>
+            <button
+              onClick={handleLogout}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[#991B1B] hover:bg-[#FEE2E2]/70 font-medium transition-colors"
+            >
+              <LogOut className="h-3.5 w-3.5" /> Logout
+            </button>
           </div>
         )}
       </aside>
@@ -217,8 +241,9 @@ export function AppShell({
             </button>
             <div className="min-w-0">
               <div className="text-xs text-[#64748B] truncate">
-                {user.organization.name}
-                {user.primaryBranch ? ` / ${user.primaryBranch.name}` : ''}
+                {isPlatformAdmin
+                  ? 'EnterpriseX SaaS Platform'
+                  : `${user.organization?.name || 'Organization'}${user.primaryBranch ? ` / ${user.primaryBranch.name}` : ''}`}
               </div>
               <h1 className="text-base lg:text-lg font-semibold text-[#202C36] truncate">{title}</h1>
             </div>
@@ -236,16 +261,18 @@ export function AppShell({
               />
             </div>
 
-            <Link
-              href="/assistant"
-              className="p-2 rounded-lg bg-[#E4F1E9] text-[#287D64] hover:bg-[#d2e9db] transition-colors"
-              title="AI Assistant"
-            >
-              <Bot className="h-4 w-4" />
-            </Link>
+            {!isPlatformAdmin && (
+              <Link
+                href="/assistant"
+                className="p-2 rounded-lg bg-[#E4F1E9] text-[#287D64] hover:bg-[#d2e9db] transition-colors"
+                title="AI Assistant"
+              >
+                <Bot className="h-4 w-4" />
+              </Link>
+            )}
 
             <Link
-              href="/notifications"
+              href={isPlatformAdmin ? '/platform/registrations' : '/notifications'}
               className="relative p-2 rounded-lg hover:bg-[#EFEADF] transition-colors"
               title="Notifications"
             >
@@ -258,7 +285,7 @@ export function AppShell({
             </Link>
 
             <Link
-              href="/profile"
+              href={isPlatformAdmin ? '/platform/profile' : '/profile'}
               className="hidden sm:flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[#EFEADF] transition-colors"
             >
               <div className="h-7 w-7 rounded-full bg-[#24465F] text-white text-xs font-semibold flex items-center justify-center">

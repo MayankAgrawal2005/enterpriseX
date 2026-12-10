@@ -32,7 +32,16 @@ function NewPoForm() {
   });
   const { data: products } = useQuery({
     queryKey: [...QUERY_KEYS.products, 'active'],
-    queryFn: () => apiFetch<PaginatedResult<{ id: string; sku: string; name: string }>>('/master/products?activeOnly=true&pageSize=50'),
+    queryFn: () =>
+      apiFetch<
+        PaginatedResult<{
+          id: string;
+          sku: string;
+          name: string;
+          purchasePricePaise?: number;
+          variants?: Array<{ id: string; sku: string; variantName: string; purchasePricePaise?: number }>;
+        }>
+      >('/master/products?activeOnly=true&pageSize=50'),
   });
 
   const [form, setForm] = useState({
@@ -42,6 +51,7 @@ function NewPoForm() {
     departmentId: '',
     expectedDeliveryDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
     productId: '',
+    variantId: '',
     orderedQuantity: '10',
     unitPrice: '2000',
   });
@@ -63,6 +73,7 @@ function NewPoForm() {
           lines: [
             {
               productId: form.productId,
+              variantId: form.variantId || null,
               orderedQuantity: Number(form.orderedQuantity),
               unitPricePaise: rupeesToPaise(form.unitPrice),
             },
@@ -102,11 +113,48 @@ function NewPoForm() {
         <input type="date" value={form.expectedDeliveryDate} onChange={(e) => setForm({ ...form, expectedDeliveryDate: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
       </div>
 
-      <div className="border-t border-[#E4E0D6] pt-4 grid sm:grid-cols-3 gap-3">
-        <select value={form.productId} onChange={(e) => setForm({ ...form, productId: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
+      <div className="border-t border-[#E4E0D6] pt-4 grid sm:grid-cols-4 gap-3">
+        <select
+          value={form.productId}
+          onChange={(e) => {
+            const p = products?.items.find((x) => x.id === e.target.value);
+            setForm({
+              ...form,
+              productId: e.target.value,
+              variantId: '',
+              unitPrice: p?.purchasePricePaise !== undefined ? String(p.purchasePricePaise / 100) : form.unitPrice,
+            });
+          }}
+          className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm"
+          required
+        >
           <option value="">Select Product</option>
           {(products?.items ?? []).map((p) => <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>)}
         </select>
+        {(() => {
+          const selectedProd = products?.items.find((x) => x.id === form.productId);
+          if (!selectedProd?.variants?.length) return null;
+          return (
+            <select
+              value={form.variantId}
+              onChange={(e) => {
+                const v = selectedProd.variants?.find((x) => x.id === e.target.value);
+                setForm({
+                  ...form,
+                  variantId: e.target.value,
+                  unitPrice: v?.purchasePricePaise !== undefined ? String(v.purchasePricePaise / 100) : form.unitPrice,
+                });
+              }}
+              className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm"
+              required
+            >
+              <option value="">Select Variant</option>
+              {selectedProd.variants.map((v) => (
+                <option key={v.id} value={v.id}>{v.sku} — {v.variantName}</option>
+              ))}
+            </select>
+          );
+        })()}
         <input type="number" placeholder="Quantity" value={form.orderedQuantity} onChange={(e) => setForm({ ...form, orderedQuantity: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
         <input type="number" placeholder="Unit Price (INR)" value={form.unitPrice} onChange={(e) => setForm({ ...form, unitPrice: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
       </div>

@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { PaginatedResult, ROLE_DISPLAY_NAMES, RoleEnum, UserRole } from '@enterprisex/shared';
+import { ORG_ASSIGNABLE_ROLES, PaginatedResult, ROLE_DISPLAY_NAMES, UserRole } from '@enterprisex/shared';
 import { AppShell } from '@/components/AppShell';
 import { StatusPill } from '@/components/StatusPill';
 import { apiFetch, ApiClientError, QUERY_KEYS } from '@/lib/api';
@@ -104,9 +104,9 @@ export default function StaffManagementPage() {
           <form onSubmit={handleCreate} className="ex-card p-5 grid sm:grid-cols-3 gap-3">
             <input placeholder="Full Name" value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
             <input type="email" placeholder="Email Address" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
-            <input placeholder="Employee Code (e.g. EMP-0007)" value={form.employeeCode} onChange={(e) => setForm({ ...form, employeeCode: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
+            <input placeholder="Employee Code (auto-generated if blank)" value={form.employeeCode} onChange={(e) => setForm({ ...form, employeeCode: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
             <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as UserRole })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm">
-              {Object.values(RoleEnum).map((r) => (
+              {ORG_ASSIGNABLE_ROLES.map((r) => (
                 <option key={r} value={r}>{ROLE_DISPLAY_NAMES[r]}</option>
               ))}
             </select>

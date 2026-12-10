@@ -75,7 +75,7 @@ export default function ProfilePage() {
             </div>
             <div>
               <label className="block text-xs font-medium mb-1 text-[#64748B]">Organization</label>
-              <input value={user?.organization.name || ''} readOnly className="w-full px-3 py-2 rounded-lg border border-[#E4E0D6] bg-[#EFEADF] text-sm" />
+              <input value={user?.organization?.name || ''} readOnly className="w-full px-3 py-2 rounded-lg border border-[#E4E0D6] bg-[#EFEADF] text-sm" />
             </div>
             <div>
               <label className="block text-xs font-medium mb-1 text-[#64748B]">Branch</label>

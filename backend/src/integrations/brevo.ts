@@ -92,3 +92,37 @@ export async function sendTransactionalEmail(input: SendEmailInput): Promise<{
     return { status: EmailDeliveryStatus.FAILED, error: 'Email provider is temporarily unavailable.' };
   }
 }
+
+export async function sendPlatformEmail(input: {
+  recipient: string;
+  subject: string;
+  htmlContent: string;
+}): Promise<{ status: EmailDeliveryStatus; messageId?: string; error?: string }> {
+  if (!env.BREVO_API_KEY) {
+    return { status: EmailDeliveryStatus.FAILED, error: 'Email provider is not configured.' };
+  }
+  try {
+    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': env.BREVO_API_KEY,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        sender: { name: env.EMAIL_FROM_NAME, email: env.EMAIL_FROM },
+        to: [{ email: input.recipient }],
+        subject: input.subject,
+        htmlContent: input.htmlContent,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) {
+      return { status: EmailDeliveryStatus.FAILED, error: `Brevo HTTP ${response.status}` };
+    }
+    const body = (await response.json()) as { messageId?: string };
+    return { status: EmailDeliveryStatus.ACCEPTED, messageId: body.messageId };
+  } catch {
+    return { status: EmailDeliveryStatus.FAILED, error: 'Email provider is temporarily unavailable.' };
+  }
+}

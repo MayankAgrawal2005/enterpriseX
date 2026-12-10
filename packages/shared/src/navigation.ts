@@ -8,6 +8,22 @@ export interface NavItem {
 }
 
 export const SIDEBAR_NAVIGATION: Record<UserRole, NavItem[]> = {
+  PLATFORM_SUPER_ADMIN: [
+    { section: 'Overview', label: 'Dashboard', href: '/platform/dashboard' },
+    { section: 'Company Management', label: 'Companies', href: '/platform/companies' },
+    { section: 'Company Management', label: 'Registration Requests', href: '/platform/registrations' },
+    { section: 'Company Management', label: 'Company Administrators', href: '/platform/administrators' },
+    { section: 'Subscription Management', label: 'Subscription Plans', href: '/platform/plans' },
+    { section: 'Subscription Management', label: 'Company Subscriptions', href: '/platform/subscriptions' },
+    { section: 'Subscription Management', label: 'Platform Billing', href: '/platform/billing' },
+    { section: 'Platform Monitoring', label: 'All Users', href: '/platform/users' },
+    { section: 'Platform Monitoring', label: 'Platform Analytics', href: '/platform/analytics' },
+    { section: 'Platform Monitoring', label: 'Integration Monitoring', href: '/platform/integrations' },
+    { section: 'Platform Monitoring', label: 'System Operations', href: '/platform/system' },
+    { section: 'Platform Monitoring', label: 'Audit Logs', href: '/platform/audit' },
+    { section: 'Configuration', label: 'Platform Settings', href: '/platform/settings' },
+    { section: 'Configuration', label: 'My Profile', href: '/platform/profile' },
+  ],
   ERP_ADMIN: [
     { section: 'Overview', label: 'Dashboard', href: '/dashboard' },
     { section: 'Organization', label: 'Organization', href: '/admin/organization' },
@@ -33,6 +49,7 @@ export const SIDEBAR_NAVIGATION: Record<UserRole, NavItem[]> = {
     { section: 'System', label: 'Audit Trail', href: '/admin/audit' },
     { section: 'System', label: 'System Operations', href: '/admin/system' },
     { section: 'System', label: 'AI Management', href: '/admin/ai' },
+    { section: 'System', label: 'My Subscription', href: '/settings/subscription' },
     { section: 'System', label: 'Settings', href: '/settings' },
   ],
   PROCUREMENT_OFFICER: [

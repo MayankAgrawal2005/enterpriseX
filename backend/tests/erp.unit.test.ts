@@ -71,12 +71,14 @@ describe('Security, Crypto & Role Navigation Contracts', () => {
     expect(h1).toHaveLength(64);
   });
 
-  it('defines sidebar navigation for all 6 exact roles', () => {
+  it('defines sidebar navigation for all 7 exact roles (6 org + Platform Super Admin)', () => {
     const roles = Object.values(RoleEnum);
-    expect(roles).toHaveLength(6);
+    expect(roles).toHaveLength(7);
     for (const r of roles) {
       expect(SIDEBAR_NAVIGATION[r].length).toBeGreaterThan(5);
-      expect(SIDEBAR_NAVIGATION[r][0].href).toBe('/dashboard');
+      expect(SIDEBAR_NAVIGATION[r][0].href).toBe(
+        r === RoleEnum.PLATFORM_SUPER_ADMIN ? '/platform/dashboard' : '/dashboard'
+      );
     }
   });
 });

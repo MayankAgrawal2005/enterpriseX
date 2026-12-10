@@ -13,12 +13,53 @@ datasource db {
 // ============================================================================
 
 enum UserRole {
+  PLATFORM_SUPER_ADMIN
   ERP_ADMIN
   PROCUREMENT_OFFICER
   WAREHOUSE_OPERATOR
   SALES_USER
   FINANCE_OFFICER
   DEPARTMENT_MANAGER
+}
+
+enum RegistrationStatus {
+  PENDING
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum OrganizationLifecycleStatus {
+  PENDING_ACTIVATION
+  ACTIVE
+  SUSPENDED
+  INACTIVE
+}
+
+enum SubscriptionStatus {
+  TRIAL
+  ACTIVE
+  PAST_DUE
+  EXPIRED
+  CANCELLED
+  SUSPENDED
+}
+
+enum BillingInterval {
+  FREE
+  MONTHLY
+  YEARLY
+}
+
+enum ProductType {
+  SIMPLE
+  VARIABLE
+}
+
+enum PaymentPurpose {
+  PLATFORM_SUBSCRIPTION
+  ORGANIZATION_SALES_INVOICE
 }
 
 enum AccountStatus {
@@ -337,10 +378,13 @@ enum AgentRunStatus {
 // ============================================================================
 
 model Organization {
-  id                 String       @id @default(uuid()) @db.Uuid
+  id                 String                      @id @default(uuid()) @db.Uuid
   name               String
   legalName          String
-  code               String       @unique
+  code               String                      @unique
+  industry           String                      @default("General")
+  website            String?
+  description        String?
   email              String
   phone              String
   gstin              String?
@@ -350,14 +394,22 @@ model Organization {
   city               String
   state              String
   pinCode            String
-  country            String       @default("India")
-  baseCurrency       String       @default("INR")
-  timezone           String       @default("Asia/Kolkata")
-  financialYearStart Int          @default(4) // April
-  logoDocumentId     String?      @db.Uuid
-  status             RecordStatus @default(ACTIVE)
-  createdAt          DateTime     @default(now())
-  updatedAt          DateTime     @updatedAt
+  country            String                      @default("India")
+  baseCurrency       String                      @default("INR")
+  timezone           String                      @default("Asia/Kolkata")
+  financialYearStart Int                         @default(4) // April
+  logoDocumentId     String?                     @db.Uuid
+  status             RecordStatus                @default(ACTIVE)
+  lifecycleStatus    OrganizationLifecycleStatus @default(ACTIVE)
+  activationDate     DateTime?
+  suspensionDate     DateTime?
+  suspensionReason   String?
+  createdAt          DateTime                    @default(now())
+  updatedAt          DateTime                    @updatedAt
+
+  subscriptions          CompanySubscription[]
+  platformBillingInvoices PlatformBillingInvoice[]
+  productVariants        ProductVariant[]
 
   branches             Branch[]
   departments          Department[]
@@ -512,7 +564,7 @@ model Warehouse {
 
 model User {
   id                  String           @id @default(uuid()) @db.Uuid
-  organizationId      String           @db.Uuid
+  organizationId      String?          @db.Uuid
   employeeCode        String
   fullName            String
   email               String           @unique
@@ -529,7 +581,7 @@ model User {
   createdAt           DateTime         @default(now())
   updatedAt           DateTime         @updatedAt
 
-  organization        Organization           @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  organization        Organization?          @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   primaryBranch       Branch?                @relation("PrimaryBranch", fields: [primaryBranchId], references: [id], onDelete: Restrict)
   primaryDepartment   Department?            @relation("PrimaryDepartment", fields: [primaryDepartmentId], references: [id], onDelete: Restrict)
   branchAccess        UserBranchAccess[]
@@ -797,6 +849,8 @@ model Product {
   organizationId     String       @db.Uuid
   sku                String
   name               String
+  productType        ProductType  @default(SIMPLE)
+  hasVariants        Boolean      @default(false)
   categoryId         String       @db.Uuid
   unitId             String       @db.Uuid
   taxRateId          String       @db.Uuid
@@ -815,6 +869,9 @@ model Product {
   status             RecordStatus @default(ACTIVE)
   createdAt          DateTime     @default(now())
   updatedAt          DateTime     @updatedAt
+
+  attributes         ProductAttribute[]
+  variants           ProductVariant[]
 
   organization       Organization              @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   category           ProductCategory           @relation(fields: [categoryId], references: [id], onDelete: Restrict)
@@ -907,6 +964,7 @@ model PurchaseRequisitionLine {
   id                      String  @id @default(uuid()) @db.Uuid
   requisitionId           String  @db.Uuid
   productId               String  @db.Uuid
+  variantId               String? @db.Uuid
   skuSnapshot             String
   description             String
   quantity                Decimal @db.Decimal(18, 4)
@@ -916,6 +974,7 @@ model PurchaseRequisitionLine {
 
   requisition PurchaseRequisition @relation(fields: [requisitionId], references: [id], onDelete: Cascade)
   product     Product             @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant     ProductVariant?     @relation(fields: [variantId], references: [id], onDelete: Restrict)
 }
 
 model PurchaseOrder {
@@ -969,6 +1028,7 @@ model PurchaseOrderLine {
   id                  String        @id @default(uuid()) @db.Uuid
   purchaseOrderId     String        @db.Uuid
   productId           String        @db.Uuid
+  variantId           String?       @db.Uuid
   skuSnapshot         String
   description         String
   orderedQuantity     Decimal       @db.Decimal(18, 4)
@@ -987,6 +1047,7 @@ model PurchaseOrderLine {
 
   purchaseOrder     PurchaseOrder      @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
   product           Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant           ProductVariant?    @relation(fields: [variantId], references: [id], onDelete: Restrict)
   goodsReceiptLines GoodsReceiptLine[]
 }
 
@@ -1026,6 +1087,7 @@ model GoodsReceiptLine {
   goodsReceiptId      String        @db.Uuid
   purchaseOrderLineId String        @db.Uuid
   productId           String        @db.Uuid
+  variantId           String?       @db.Uuid
   receivedQuantity    Decimal       @db.Decimal(18, 4)
   acceptedQuantity    Decimal       @db.Decimal(18, 4)
   rejectedQuantity    Decimal       @default(0) @db.Decimal(18, 4)
@@ -1037,6 +1099,7 @@ model GoodsReceiptLine {
   goodsReceipt      GoodsReceipt                     @relation(fields: [goodsReceiptId], references: [id], onDelete: Cascade)
   purchaseOrderLine PurchaseOrderLine                @relation(fields: [purchaseOrderLineId], references: [id], onDelete: Restrict)
   product           Product                          @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant           ProductVariant?                  @relation(fields: [variantId], references: [id], onDelete: Restrict)
   allocations       VendorInvoiceReceiptAllocation[]
 }
 
@@ -1084,22 +1147,24 @@ model PurchaseReturnLine {
 // ============================================================================
 
 model InventoryBalance {
-  id                  String   @id @default(uuid()) @db.Uuid
-  organizationId      String   @db.Uuid
-  productId           String   @db.Uuid
-  warehouseId         String   @db.Uuid
-  onHandQuantity      Decimal  @default(0) @db.Decimal(18, 4)
-  reservedQuantity    Decimal  @default(0) @db.Decimal(18, 4)
-  inTransitQuantity   Decimal  @default(0) @db.Decimal(18, 4)
-  averageUnitCostPaise Decimal @default(0) @db.Decimal(18, 4)
-  carryingValuePaise  Int      @default(0)
-  updatedAt           DateTime @updatedAt
+  id                   String   @id @default(uuid()) @db.Uuid
+  organizationId       String   @db.Uuid
+  productId            String   @db.Uuid
+  variantId            String?  @db.Uuid
+  warehouseId          String   @db.Uuid
+  onHandQuantity       Decimal  @default(0) @db.Decimal(18, 4)
+  reservedQuantity     Decimal  @default(0) @db.Decimal(18, 4)
+  inTransitQuantity    Decimal  @default(0) @db.Decimal(18, 4)
+  averageUnitCostPaise Decimal  @default(0) @db.Decimal(18, 4)
+  carryingValuePaise   Int      @default(0)
+  updatedAt            DateTime @updatedAt
 
-  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  product      Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
-  warehouse    Warehouse    @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  product      Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant      ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  warehouse    Warehouse       @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
 
-  @@unique([organizationId, productId, warehouseId])
+  @@unique([organizationId, productId, variantId, warehouseId])
 }
 
 model StockMovement {
@@ -1107,6 +1172,7 @@ model StockMovement {
   organizationId     String            @db.Uuid
   movementNumber     String
   productId          String            @db.Uuid
+  variantId          String?           @db.Uuid
   warehouseId        String            @db.Uuid
   movementType       StockMovementType
   referenceType      String
@@ -1120,9 +1186,10 @@ model StockMovement {
   createdByUserId    String            @db.Uuid
   createdAt          DateTime          @default(now())
 
-  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  product      Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
-  warehouse    Warehouse    @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  product      Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant      ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  warehouse    Warehouse       @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
 
   @@unique([organizationId, movementNumber])
   @@index([organizationId, productId, warehouseId, createdAt])
@@ -1132,6 +1199,7 @@ model StockReservation {
   id             String   @id @default(uuid()) @db.Uuid
   organizationId String   @db.Uuid
   productId      String   @db.Uuid
+  variantId      String?  @db.Uuid
   warehouseId    String   @db.Uuid
   salesOrderId   String   @db.Uuid
   quantity       Decimal  @db.Decimal(18, 4)
@@ -1140,12 +1208,13 @@ model StockReservation {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  product      Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
-  warehouse    Warehouse    @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
-  salesOrder   SalesOrder   @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  product      Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant      ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  warehouse    Warehouse       @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  salesOrder   SalesOrder      @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
 
-  @@unique([salesOrderId, productId, warehouseId])
+  @@unique([salesOrderId, productId, variantId, warehouseId])
 }
 
 model StockTransfer {
@@ -1178,6 +1247,7 @@ model StockTransferLine {
   id               String  @id @default(uuid()) @db.Uuid
   stockTransferId  String  @db.Uuid
   productId        String  @db.Uuid
+  variantId        String? @db.Uuid
   transferQuantity Decimal @db.Decimal(18, 4)
   unitCostPaise    Decimal @default(0) @db.Decimal(18, 4)
 
@@ -1212,6 +1282,7 @@ model StockAdjustmentLine {
   id                 String  @id @default(uuid()) @db.Uuid
   stockAdjustmentId  String  @db.Uuid
   productId          String  @db.Uuid
+  variantId          String? @db.Uuid
   currentQuantity    Decimal @db.Decimal(18, 4)
   adjustmentQuantity Decimal @db.Decimal(18, 4)
   unitCostPaise      Int
@@ -1276,20 +1347,22 @@ model Quotation {
 }
 
 model QuotationLine {
-  id              String        @id @default(uuid()) @db.Uuid
-  quotationId     String        @db.Uuid
-  productId       String        @db.Uuid
+  id              String          @id @default(uuid()) @db.Uuid
+  quotationId     String          @db.Uuid
+  productId       String          @db.Uuid
+  variantId       String?         @db.Uuid
   skuSnapshot     String
-  quantity        Decimal       @db.Decimal(18, 4)
+  quantity        Decimal         @db.Decimal(18, 4)
   unitSymbol      String
   unitPricePaise  Int
   discountType    DiscountType?
-  discountValue   Int           @default(0)
-  taxRatePercent  Decimal       @db.Decimal(5, 2)
+  discountValue   Int             @default(0)
+  taxRatePercent  Decimal         @db.Decimal(5, 2)
   lineTotalPaise  Int
 
-  quotation Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
-  product   Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quotation Quotation       @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  product   Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant   ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Restrict)
 }
 
 model SalesOrder {
@@ -1341,18 +1414,19 @@ model SalesOrder {
 }
 
 model SalesOrderLine {
-  id                 String        @id @default(uuid()) @db.Uuid
-  salesOrderId       String        @db.Uuid
-  productId          String        @db.Uuid
+  id                 String          @id @default(uuid()) @db.Uuid
+  salesOrderId       String          @db.Uuid
+  productId          String          @db.Uuid
+  variantId          String?         @db.Uuid
   skuSnapshot        String
-  orderedQuantity    Decimal       @db.Decimal(18, 4)
-  dispatchedQuantity Decimal       @default(0) @db.Decimal(18, 4)
-  invoicedQuantity   Decimal       @default(0) @db.Decimal(18, 4)
+  orderedQuantity    Decimal         @db.Decimal(18, 4)
+  dispatchedQuantity Decimal         @default(0) @db.Decimal(18, 4)
+  invoicedQuantity   Decimal         @default(0) @db.Decimal(18, 4)
   unitSymbol         String
   unitPricePaise     Int
   discountType       DiscountType?
-  discountValue      Int           @default(0)
-  taxRatePercent     Decimal       @db.Decimal(5, 2)
+  discountValue      Int             @default(0)
+  taxRatePercent     Decimal         @db.Decimal(5, 2)
   taxablePaise       Int
   cgstPaise          Int
   sgstPaise          Int
@@ -1362,6 +1436,7 @@ model SalesOrderLine {
 
   salesOrder       SalesOrder        @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
   product          Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant          ProductVariant?   @relation(fields: [variantId], references: [id], onDelete: Restrict)
   fulfillmentLines FulfillmentLine[]
   shipmentLines    ShipmentLine[]
 }
@@ -1632,13 +1707,14 @@ model VendorInvoice {
 }
 
 model VendorInvoiceLine {
-  id              String  @id @default(uuid()) @db.Uuid
-  vendorInvoiceId String  @db.Uuid
-  productId       String  @db.Uuid
-  quantity        Decimal @db.Decimal(18, 4)
+  id              String          @id @default(uuid()) @db.Uuid
+  vendorInvoiceId String          @db.Uuid
+  productId       String          @db.Uuid
+  variantId       String?         @db.Uuid
+  quantity        Decimal         @db.Decimal(18, 4)
   unitPricePaise  Int
-  discountPaise   Int     @default(0)
-  taxRatePercent  Decimal @db.Decimal(5, 2)
+  discountPaise   Int             @default(0)
+  taxRatePercent  Decimal         @db.Decimal(5, 2)
   taxablePaise    Int
   cgstPaise       Int
   sgstPaise       Int
@@ -1648,6 +1724,7 @@ model VendorInvoiceLine {
 
   vendorInvoice VendorInvoice                    @relation(fields: [vendorInvoiceId], references: [id], onDelete: Cascade)
   product       Product                          @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant       ProductVariant?                  @relation(fields: [variantId], references: [id], onDelete: Restrict)
   allocations   VendorInvoiceReceiptAllocation[]
 }
 
@@ -1712,13 +1789,14 @@ model SalesInvoice {
 }
 
 model SalesInvoiceLine {
-  id             String  @id @default(uuid()) @db.Uuid
-  salesInvoiceId String  @db.Uuid
-  productId      String  @db.Uuid
-  quantity       Decimal @db.Decimal(18, 4)
+  id             String          @id @default(uuid()) @db.Uuid
+  salesInvoiceId String          @db.Uuid
+  productId      String          @db.Uuid
+  variantId      String?         @db.Uuid
+  quantity       Decimal         @db.Decimal(18, 4)
   unitPricePaise Int
-  discountPaise  Int     @default(0)
-  taxRatePercent Decimal @db.Decimal(5, 2)
+  discountPaise  Int             @default(0)
+  taxRatePercent Decimal         @db.Decimal(5, 2)
   taxablePaise   Int
   cgstPaise      Int
   sgstPaise      Int
@@ -1728,6 +1806,7 @@ model SalesInvoiceLine {
 
   salesInvoice SalesInvoice                     @relation(fields: [salesInvoiceId], references: [id], onDelete: Cascade)
   product      Product                          @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant      ProductVariant?                  @relation(fields: [variantId], references: [id], onDelete: Restrict)
   allocations  SalesInvoiceShipmentAllocation[]
 }
 
@@ -2362,4 +2441,248 @@ model EvaluationRun {
   failedCases   Int
   metricsJson   Json
   executedAt    DateTime @default(now())
+}
+
+
+// ============================================================================
+// PRODUCT VARIANTS
+// ============================================================================
+
+model ProductAttribute {
+  id        String   @id @default(uuid()) @db.Uuid
+  productId String   @db.Uuid
+  name      String
+  createdAt DateTime @default(now())
+
+  product Product                 @relation(fields: [productId], references: [id], onDelete: Cascade)
+  values  ProductAttributeValue[]
+
+  @@unique([productId, name])
+}
+
+model ProductAttributeValue {
+  id          String @id @default(uuid()) @db.Uuid
+  attributeId String @db.Uuid
+  value       String
+
+  attribute ProductAttribute @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+
+  @@unique([attributeId, value])
+}
+
+model ProductVariant {
+  id                  String       @id @default(uuid()) @db.Uuid
+  organizationId      String       @db.Uuid
+  productId           String       @db.Uuid
+  sku                 String
+  variantName         String
+  attributeValuesJson Json
+  purchasePricePaise  Int
+  sellingPricePaise   Int
+  reorderLevel        Decimal      @default(0) @db.Decimal(18, 4)
+  barcode             String?
+  imageDocumentId     String?      @db.Uuid
+  status              RecordStatus @default(ACTIVE)
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+
+  organization       Organization              @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  product            Product                   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  inventoryBalances  InventoryBalance[]
+  stockMovements     StockMovement[]
+  stockReservations  StockReservation[]
+  requisitionLines   PurchaseRequisitionLine[]
+  purchaseOrderLines PurchaseOrderLine[]
+  goodsReceiptLines  GoodsReceiptLine[]
+  quotationLines     QuotationLine[]
+  salesOrderLines    SalesOrderLine[]
+  vendorInvoiceLines VendorInvoiceLine[]
+  salesInvoiceLines  SalesInvoiceLine[]
+
+  @@unique([organizationId, sku])
+  @@index([organizationId, productId])
+}
+
+// ============================================================================
+// SAAS PLATFORM SUPER ADMIN, REGISTRATIONS, SUBSCRIPTIONS & BILLING
+// ============================================================================
+
+model PlatformSettings {
+  id                        String   @id @default(uuid()) @db.Uuid
+  platformName              String   @default("EnterpriseX")
+  supportEmail              String   @default("support@enterprisex.local")
+  supportPhone              String?
+  defaultPlanId             String?  @db.Uuid
+  companyRegistrationEnabled Boolean @default(true)
+  requireManualApproval     Boolean  @default(true)
+  defaultTimezone           String   @default("Asia/Kolkata")
+  defaultCurrency           String   @default("INR")
+  aiPlatformEnabled         Boolean  @default(true)
+  maintenanceMode           Boolean  @default(false)
+  updatedAt                 DateTime @updatedAt
+}
+
+model PlatformSequence {
+  id         String @id @default(uuid()) @db.Uuid
+  prefix     String @unique
+  lastNumber Int    @default(0)
+}
+
+model SubscriptionPlan {
+  id                      String          @id @default(uuid()) @db.Uuid
+  name                    String
+  code                    String          @unique
+  description             String?
+  billingInterval         BillingInterval @default(FREE)
+  pricePaise              Int             @default(0)
+  maxActiveStaff          Int             @default(20)
+  maxActiveBranches       Int             @default(5)
+  maxActiveWarehouses     Int             @default(5)
+  maxActiveProducts       Int             @default(100)
+  maxStorageMb            Int             @default(500)
+  aiEnabled               Boolean         @default(true)
+  advancedReportsEnabled  Boolean         @default(true)
+  displayOrder            Int             @default(1)
+  status                  RecordStatus    @default(ACTIVE)
+  createdAt               DateTime        @default(now())
+  updatedAt               DateTime        @updatedAt
+
+  subscriptions CompanySubscription[]
+  registrations CompanyRegistration[]
+}
+
+model CompanySubscription {
+  id                 String             @id @default(uuid()) @db.Uuid
+  subscriptionNumber String             @unique
+  organizationId     String             @db.Uuid
+  planId             String             @db.Uuid
+  planNameSnapshot   String
+  pricePaiseSnapshot Int
+  billingInterval    BillingInterval
+  startDate          DateTime           @default(now())
+  endDate            DateTime?
+  nextBillingDate    DateTime?
+  paymentStatus      String             @default("PAID")
+  status             SubscriptionStatus @default(ACTIVE)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  organization    Organization             @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  plan            SubscriptionPlan         @relation(fields: [planId], references: [id], onDelete: Restrict)
+  billingInvoices PlatformBillingInvoice[]
+
+  @@index([organizationId, status])
+}
+
+model PlatformBillingInvoice {
+  id                   String         @id @default(uuid()) @db.Uuid
+  invoiceNumber        String         @unique
+  organizationId       String         @db.Uuid
+  subscriptionId       String         @db.Uuid
+  billingPeriod        String
+  amountPaise          Int
+  dueDate              DateTime
+  paymentMethod        String?
+  paymentStatus        String         @default("UNPAID")
+  paidAt               DateTime?
+  transactionReference String?
+  razorpayOrderId      String?        @unique
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  subscription CompanySubscription @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  payments     PlatformPayment[]
+}
+
+model PlatformPayment {
+  id               String         @id @default(uuid()) @db.Uuid
+  billingInvoiceId String         @db.Uuid
+  organizationId   String         @db.Uuid
+  purpose          PaymentPurpose @default(PLATFORM_SUBSCRIPTION)
+  amountPaise      Int
+  paymentMethod    String
+  providerOrderId  String?
+  providerPayId    String?        @unique
+  status           String         @default("VERIFIED")
+  paidAt           DateTime       @default(now())
+
+  billingInvoice PlatformBillingInvoice @relation(fields: [billingInvoiceId], references: [id], onDelete: Restrict)
+}
+
+model CompanyRegistration {
+  id                 String             @id @default(uuid()) @db.Uuid
+  registrationRef    String             @unique
+  companyName        String
+  legalName          String?
+  industry           String
+  otherIndustry      String?
+  companyEmail       String
+  companyPhone       String
+  website            String?
+  gstin              String?
+  pan                String?
+  logoDocumentKey    String?
+  description        String?
+  addressLine1       String
+  addressLine2       String?
+  city               String
+  state              String
+  pinCode            String
+  country            String             @default("India")
+  adminFullName      String
+  adminEmail         String
+  adminPhone         String
+  baseCurrency       String             @default("INR")
+  timezone           String             @default("Asia/Kolkata")
+  financialYearStart Int                @default(4)
+  selectedPlanId     String             @db.Uuid
+  acceptedTerms      Boolean            @default(true)
+  acceptedPrivacy    Boolean            @default(true)
+  status             RegistrationStatus @default(PENDING)
+  adminRemarks       String?
+  rejectionReason    String?
+  reviewedByUserId   String?            @db.Uuid
+  reviewedAt         DateTime?
+  provisionedOrgId   String?            @db.Uuid
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  selectedPlan SubscriptionPlan @relation(fields: [selectedPlanId], references: [id], onDelete: Restrict)
+
+  @@index([status, createdAt])
+}
+
+model CompanyProvisioningRecord {
+  id             String   @id @default(uuid()) @db.Uuid
+  registrationId String?  @unique @db.Uuid
+  organizationId String   @unique @db.Uuid
+  status         String   @default("COMPLETED")
+  errorSummary   String?
+  createdAt      DateTime @default(now())
+}
+
+model PlatformAuditEvent {
+  id              String   @id @default(uuid()) @db.Uuid
+  actorUserId     String?  @db.Uuid
+  actorEmail      String?
+  action          String
+  organizationId  String?  @db.Uuid
+  entityType      String
+  entityReference String?
+  detailsJson     Json?
+  requestId       String
+  createdAt       DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model PlatformNotification {
+  id         String   @id @default(uuid()) @db.Uuid
+  title      String
+  message    String
+  type       String
+  actionLink String?
+  isRead     Boolean  @default(false)
+  createdAt  DateTime @default(now())
 }

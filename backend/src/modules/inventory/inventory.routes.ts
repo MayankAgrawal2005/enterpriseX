@@ -22,6 +22,7 @@ import { recordAuditEvent } from '../../utils/audit';
 import { postGoodsReceiptAtomic } from './goodsReceipt.service';
 import { createApprovalRequestForTransaction } from '../approvals/approval.service';
 import { generateErpPdfBuffer } from '../../utils/pdf';
+import { findInventoryBalance, upsertInventoryBalance } from '../../utils/inventoryBalance';
 
 export const inventoryRouter = Router();
 inventoryRouter.use(authenticate);
@@ -137,6 +138,7 @@ inventoryRouter.post(
           return {
             purchaseOrderLineId: poLine.id,
             productId: poLine.productId,
+            variantId: poLine.variantId,
             receivedQuantity: l.receivedQuantity,
             acceptedQuantity: l.acceptedQuantity,
             rejectedQuantity: l.rejectedQuantity,
@@ -285,6 +287,7 @@ inventoryRouter.get('/stock', async (req, res, next) => {
       },
       include: {
         product: { include: { category: true, unit: true } },
+        variant: { select: { id: true, sku: true, variantName: true, reorderLevel: true } },
         warehouse: true,
       },
       orderBy: [{ warehouse: { code: 'asc' } }, { product: { sku: 'asc' } }],
@@ -294,14 +297,15 @@ inventoryRouter.get('/stock', async (req, res, next) => {
       const onHand = Number(b.onHandQuantity);
       const reserved = Number(b.reservedQuantity);
       const available = onHand - reserved;
-      const reorder = Number(b.product.reorderLevel);
+      const reorder = b.variant ? Number(b.variant.reorderLevel) : Number(b.product.reorderLevel);
       const stockStatus =
         available <= 0 ? 'OUT_OF_STOCK' : available <= reorder ? 'LOW_STOCK' : 'IN_STOCK';
       return {
         id: b.id,
         productId: b.productId,
-        sku: b.product.sku,
-        productName: b.product.name,
+        variantId: b.variantId,
+        sku: b.variant ? b.variant.sku : b.product.sku,
+        productName: b.variant ? `${b.product.name} (${b.variant.variantName})` : b.product.name,
         categoryName: b.product.category.name,
         unitSymbol: b.product.unit.symbol,
         warehouseId: b.warehouseId,
@@ -378,7 +382,15 @@ inventoryRouter.post(
         destinationWarehouseId: z.string().uuid(),
         reason: z.string().min(2),
         notes: z.string().optional(),
-        lines: z.array(z.object({ productId: z.string().uuid(), transferQuantity: z.number().positive() })).min(1),
+        lines: z
+          .array(
+            z.object({
+              productId: z.string().uuid(),
+              variantId: z.string().uuid().optional().nullable(),
+              transferQuantity: z.number().positive(),
+            })
+          )
+          .min(1),
       });
       const body = schema.parse(req.body);
       if (body.sourceWarehouseId === body.destinationWarehouseId) {
@@ -401,6 +413,7 @@ inventoryRouter.post(
             lines: {
               create: body.lines.map((l) => ({
                 productId: l.productId,
+                variantId: l.variantId || null,
                 transferQuantity: l.transferQuantity,
               })),
             },
@@ -432,14 +445,11 @@ inventoryRouter.post(
         }
 
         for (const line of transfer.lines) {
-          const bal = await tx.inventoryBalance.findUnique({
-            where: {
-              organizationId_productId_warehouseId: {
-                organizationId: req.auth!.organizationId,
-                productId: line.productId,
-                warehouseId: transfer.sourceWarehouseId,
-              },
-            },
+          const bal = await findInventoryBalance(tx, {
+            organizationId: req.auth!.organizationId,
+            productId: line.productId,
+            variantId: line.variantId,
+            warehouseId: transfer.sourceWarehouseId,
           });
           const available = bal ? Number(bal.onHandQuantity) - Number(bal.reservedQuantity) : 0;
           const qty = Number(line.transferQuantity);
@@ -468,6 +478,7 @@ inventoryRouter.post(
               organizationId: req.auth!.organizationId,
               movementNumber: movNum,
               productId: line.productId,
+              variantId: line.variantId,
               warehouseId: transfer.sourceWarehouseId,
               movementType: StockMovementType.TRANSFER_OUT,
               referenceType: 'STOCK_TRANSFER',
@@ -516,14 +527,11 @@ inventoryRouter.post(
           const unitCost = Number(line.unitCostPaise);
           const valuePaise = Math.round(qty * unitCost);
 
-          const destBal = await tx.inventoryBalance.findUnique({
-            where: {
-              organizationId_productId_warehouseId: {
-                organizationId: req.auth!.organizationId,
-                productId: line.productId,
-                warehouseId: transfer.destinationWarehouseId,
-              },
-            },
+          const destBal = await findInventoryBalance(tx, {
+            organizationId: req.auth!.organizationId,
+            productId: line.productId,
+            variantId: line.variantId,
+            warehouseId: transfer.destinationWarehouseId,
           });
 
           const oldQty = destBal ? Number(destBal.onHandQuantity) : 0;
@@ -532,29 +540,14 @@ inventoryRouter.post(
           const newCarrying = oldCarrying + valuePaise;
           const newAvg = newQty > 0 ? newCarrying / newQty : unitCost;
 
-          await tx.inventoryBalance.upsert({
-            where: {
-              organizationId_productId_warehouseId: {
-                organizationId: req.auth!.organizationId,
-                productId: line.productId,
-                warehouseId: transfer.destinationWarehouseId,
-              },
-            },
-            update: {
-              onHandQuantity: newQty,
-              carryingValuePaise: newCarrying,
-              averageUnitCostPaise: newAvg,
-            },
-            create: {
-              organizationId: req.auth!.organizationId,
-              productId: line.productId,
-              warehouseId: transfer.destinationWarehouseId,
-              onHandQuantity: newQty,
-              reservedQuantity: 0,
-              inTransitQuantity: 0,
-              averageUnitCostPaise: newAvg,
-              carryingValuePaise: newCarrying,
-            },
+          await upsertInventoryBalance(tx, {
+            organizationId: req.auth!.organizationId,
+            productId: line.productId,
+            variantId: line.variantId,
+            warehouseId: transfer.destinationWarehouseId,
+            onHandQuantity: newQty,
+            carryingValuePaise: newCarrying,
+            averageUnitCostPaise: newAvg,
           });
 
           const movNum = await nextDocumentNumber(tx, req.auth!.organizationId, 'MOV');
@@ -616,7 +609,16 @@ inventoryRouter.post(
         reason: z.string().min(2),
         detailedReason: z.string().min(2),
         submitForApproval: z.boolean().optional().default(true),
-        lines: z.array(z.object({ productId: z.string().uuid(), adjustmentQuantity: z.number().positive(), unitCostPaise: z.number().int().nonnegative().optional() })).min(1),
+        lines: z
+          .array(
+            z.object({
+              productId: z.string().uuid(),
+              variantId: z.string().uuid().optional().nullable(),
+              adjustmentQuantity: z.number().positive(),
+              unitCostPaise: z.number().int().nonnegative().optional(),
+            })
+          )
+          .min(1),
       });
       const body = schema.parse(req.body);
       const orgId = req.auth!.organizationId;
@@ -627,8 +629,11 @@ inventoryRouter.post(
         let totalValue = 0;
 
         for (const l of body.lines) {
-          const bal = await tx.inventoryBalance.findUnique({
-            where: { organizationId_productId_warehouseId: { organizationId: orgId, productId: l.productId, warehouseId: body.warehouseId } },
+          const bal = await findInventoryBalance(tx, {
+            organizationId: orgId,
+            productId: l.productId,
+            variantId: l.variantId,
+            warehouseId: body.warehouseId,
           });
           const currentQty = bal ? Number(bal.onHandQuantity) : 0;
           const reserved = bal ? Number(bal.reservedQuantity) : 0;
@@ -640,6 +645,7 @@ inventoryRouter.post(
           totalValue += lineValue;
           lineData.push({
             productId: l.productId,
+            variantId: l.variantId || null,
             currentQuantity: currentQty,
             adjustmentQuantity: l.adjustmentQuantity,
             unitCostPaise: unitCost,
@@ -702,30 +708,34 @@ inventoryRouter.post(
 
         let totalValuePaise = 0;
         for (const l of adj.lines) {
-          const bal = await tx.inventoryBalance.findUniqueOrThrow({
-            where: {
-              organizationId_productId_warehouseId: {
-                organizationId: req.auth!.organizationId,
-                productId: l.productId,
-                warehouseId: adj.warehouseId,
-              },
-            },
+          const existingBal = await findInventoryBalance(tx, {
+            organizationId: req.auth!.organizationId,
+            productId: l.productId,
+            variantId: l.variantId,
+            warehouseId: adj.warehouseId,
           });
           const qty = Number(l.adjustmentQuantity);
-          const oldQty = Number(bal.onHandQuantity);
+          const oldQty = existingBal ? Number(existingBal.onHandQuantity) : 0;
+          const reserved = existingBal ? Number(existingBal.reservedQuantity) : 0;
+          const oldCarrying = existingBal ? existingBal.carryingValuePaise : 0;
           const isInc = adj.adjustmentType === StockAdjustmentType.INCREASE;
           const newQty = isInc ? oldQty + qty : oldQty - qty;
-          if (newQty < Number(bal.reservedQuantity)) {
+          if (newQty < reserved) {
             throw new AppError(422, ERROR_CODES.INSUFFICIENT_STOCK, 'Adjustment would violate reserved stock.');
           }
           const newCarrying = isInc
-            ? bal.carryingValuePaise + l.lineValuePaise
-            : Math.max(0, bal.carryingValuePaise - l.lineValuePaise);
+            ? oldCarrying + l.lineValuePaise
+            : Math.max(0, oldCarrying - l.lineValuePaise);
           totalValuePaise += l.lineValuePaise;
 
-          await tx.inventoryBalance.update({
-            where: { id: bal.id },
-            data: { onHandQuantity: newQty, carryingValuePaise: newCarrying },
+          await upsertInventoryBalance(tx, {
+            organizationId: req.auth!.organizationId,
+            productId: l.productId,
+            variantId: l.variantId,
+            warehouseId: adj.warehouseId,
+            onHandQuantity: newQty,
+            averageUnitCostPaise: newQty > 0 ? newCarrying / newQty : l.unitCostPaise,
+            carryingValuePaise: newCarrying,
           });
 
           const movNum = await nextDocumentNumber(tx, req.auth!.organizationId, 'MOV');
@@ -734,6 +744,7 @@ inventoryRouter.post(
               organizationId: req.auth!.organizationId,
               movementNumber: movNum,
               productId: l.productId,
+              variantId: l.variantId,
               warehouseId: adj.warehouseId,
               movementType: isInc ? StockMovementType.ADJUSTMENT_IN : StockMovementType.ADJUSTMENT_OUT,
               referenceType: 'STOCK_ADJUSTMENT',

@@ -31,6 +31,7 @@ flowchart LR
 
 | Role | Display Name | Primary Scope |
 |---|---|---|
+| `PLATFORM_SUPER_ADMIN` | Platform Super Administrator | SaaS Platform, Company Registrations, Companies, Plans, Billing, Platform Audit |
 | `ERP_ADMIN` | ERP Administrator | Organization, Staff, Master Data, System, Audit, AI Management |
 | `PROCUREMENT_OFFICER` | Procurement Officer | Vendors, Purchase Requisitions, Purchase Orders, Purchase Returns |
 | `WAREHOUSE_OPERATOR` | Warehouse Operator | Incoming POs, Goods Receipts, Stock Transfers, Adjustments, Fulfillment, Shipments |
@@ -40,8 +41,9 @@ flowchart LR
 
 ## Demo Accounts (Demo-Enabled Environments Only)
 
-Password for all 6 demo accounts: `12345678` (configured via `DEMO_SEED_PASSWORD` when `ENABLE_DEMO_SEED=true`).
+Password for all 7 demo accounts: `12345678` (configured via `DEMO_SEED_PASSWORD` when `ENABLE_DEMO_SEED=true`).
 
+- `superadmin@enterprisex.com` (`PLAT-0001` — Platform Super Administrator)
 - `admin@enterprisex.com` (`EMP-0001` — ERP Administrator)
 - `procurement@enterprisex.com` (`EMP-0002` — Procurement Officer)
 - `warehouse@enterprisex.com` (`EMP-0003` — Warehouse Operator)

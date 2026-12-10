@@ -77,6 +77,7 @@ procurementRouter.post(
           .array(
             z.object({
               productId: z.string().uuid(),
+              variantId: z.string().uuid().optional().nullable(),
               description: z.string().optional(),
               quantity: z.number().positive(),
               estimatedUnitPricePaise: z.number().int().nonnegative(),
@@ -107,6 +108,7 @@ procurementRouter.post(
           estimatedTotalPaise += lineTotal;
           lineData.push({
             productId: product.id,
+            variantId: line.variantId || null,
             skuSnapshot: product.sku,
             description: line.description || product.name,
             quantity: line.quantity,
@@ -266,7 +268,7 @@ procurementRouter.get('/purchase-orders/:id', async (req, res, next) => {
         warehouse: true,
         branch: true,
         department: true,
-        lines: { include: { product: true } },
+        lines: { include: { product: true, variant: true } },
         goodsReceipts: { orderBy: { createdAt: 'desc' } },
         vendorInvoices: { orderBy: { createdAt: 'desc' } },
       },
@@ -300,6 +302,7 @@ procurementRouter.post(
           .array(
             z.object({
               productId: z.string().uuid(),
+              variantId: z.string().uuid().optional().nullable(),
               description: z.string().optional(),
               orderedQuantity: z.number().positive(),
               unitPricePaise: z.number().int().nonnegative(),
@@ -358,10 +361,11 @@ procurementRouter.post(
         const lineRecords = [];
 
         for (const l of body.lines) {
-          if (seenProducts.has(l.productId)) {
-            throw new AppError(400, ERROR_CODES.VALIDATION_ERROR, 'Duplicate product rows are not permitted.');
+          const lineKey = `${l.productId}:${l.variantId || ''}`;
+          if (seenProducts.has(lineKey)) {
+            throw new AppError(400, ERROR_CODES.VALIDATION_ERROR, 'Duplicate product/variant rows are not permitted.');
           }
-          seenProducts.add(l.productId);
+          seenProducts.add(lineKey);
 
           const product = await tx.product.findFirst({
             where: { id: l.productId, organizationId: orgId, status: RecordStatus.ACTIVE },
@@ -390,6 +394,7 @@ procurementRouter.post(
 
           lineRecords.push({
             productId: product.id,
+            variantId: l.variantId || null,
             skuSnapshot: product.sku,
             description: l.description || product.name,
             orderedQuantity: l.orderedQuantity,
@@ -577,7 +582,7 @@ procurementRouter.get('/purchase-orders/:id/pdf', async (req, res, next) => {
         organization: true,
         vendor: true,
         warehouse: true,
-        lines: { include: { product: true } },
+        lines: { include: { product: true, variant: true } },
       },
     });
     if (!po) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Purchase order not found.');

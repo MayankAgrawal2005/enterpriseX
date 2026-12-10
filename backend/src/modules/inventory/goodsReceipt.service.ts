@@ -8,6 +8,7 @@ import {
 import { DOC_PREFIXES, ERROR_CODES } from '@enterprisex/shared';
 import { AppError } from '../../utils/errors';
 import { nextDocumentNumber } from '../../utils/sequence';
+import { findInventoryBalance, upsertInventoryBalance } from '../../utils/inventoryBalance';
 import { createOutboxEvent, recordAuditEvent } from '../../utils/audit';
 
 export async function postGoodsReceiptAtomic(
@@ -79,19 +80,15 @@ export async function postGoodsReceiptAtomic(
     }
 
     if (accepted > 0) {
-      // Lock or create InventoryBalance row
-      const existingBal = await tx.inventoryBalance.findUnique({
-        where: {
-          organizationId_productId_warehouseId: {
-            organizationId: params.organizationId,
-            productId: line.productId,
-            warehouseId: grn.warehouseId,
-          },
-        },
+      // Lock or create InventoryBalance row (scoped by variantId if present)
+      const existingBal = await findInventoryBalance(tx, {
+        organizationId: params.organizationId,
+        productId: line.productId,
+        variantId: line.variantId,
+        warehouseId: grn.warehouseId,
       });
 
       const oldQty = existingBal ? Number(existingBal.onHandQuantity) : 0;
-      const oldAvgCost = existingBal ? Number(existingBal.averageUnitCostPaise) : 0;
       const oldCarrying = existingBal ? existingBal.carryingValuePaise : 0;
 
       const receiptValuePaise = Math.round(accepted * line.unitCostPaise);
@@ -101,29 +98,14 @@ export async function postGoodsReceiptAtomic(
 
       totalAcceptedPaise += receiptValuePaise;
 
-      await tx.inventoryBalance.upsert({
-        where: {
-          organizationId_productId_warehouseId: {
-            organizationId: params.organizationId,
-            productId: line.productId,
-            warehouseId: grn.warehouseId,
-          },
-        },
-        update: {
-          onHandQuantity: newQty,
-          averageUnitCostPaise: newAvgCost,
-          carryingValuePaise: newCarrying,
-        },
-        create: {
-          organizationId: params.organizationId,
-          productId: line.productId,
-          warehouseId: grn.warehouseId,
-          onHandQuantity: newQty,
-          reservedQuantity: 0,
-          inTransitQuantity: 0,
-          averageUnitCostPaise: newAvgCost,
-          carryingValuePaise: newCarrying,
-        },
+      await upsertInventoryBalance(tx, {
+        organizationId: params.organizationId,
+        productId: line.productId,
+        variantId: line.variantId,
+        warehouseId: grn.warehouseId,
+        onHandQuantity: newQty,
+        averageUnitCostPaise: newAvgCost,
+        carryingValuePaise: newCarrying,
       });
 
       const movNumber = await nextDocumentNumber(tx, params.organizationId, 'MOV');
@@ -132,6 +114,7 @@ export async function postGoodsReceiptAtomic(
           organizationId: params.organizationId,
           movementNumber: movNumber,
           productId: line.productId,
+          variantId: line.variantId,
           warehouseId: grn.warehouseId,
           movementType: StockMovementType.PURCHASE_RECEIPT,
           referenceType: 'GOODS_RECEIPT',

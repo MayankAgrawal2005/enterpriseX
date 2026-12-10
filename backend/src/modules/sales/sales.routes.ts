@@ -21,6 +21,7 @@ import { nextDocumentNumber } from '../../utils/sequence';
 import { createOutboxEvent, recordAuditEvent } from '../../utils/audit';
 import { createApprovalRequestForTransaction } from '../approvals/approval.service';
 import { generateErpPdfBuffer } from '../../utils/pdf';
+import { findInventoryBalance } from '../../utils/inventoryBalance';
 
 export const salesRouter = Router();
 salesRouter.use(authenticate);
@@ -67,6 +68,7 @@ salesRouter.post(
           .array(
             z.object({
               productId: z.string().uuid(),
+              variantId: z.string().uuid().optional().nullable(),
               quantity: z.number().positive(),
               unitPricePaise: z.number().int().nonnegative(),
               discountType: z.nativeEnum(DiscountType).optional().nullable(),
@@ -120,6 +122,7 @@ salesRouter.post(
 
           lineRecords.push({
             productId: prod.id,
+            variantId: l.variantId || null,
             skuSnapshot: prod.sku,
             quantity: l.quantity,
             unitSymbol: prod.unit.symbol,
@@ -283,6 +286,7 @@ salesRouter.post(
           .array(
             z.object({
               productId: z.string().uuid(),
+              variantId: z.string().uuid().optional().nullable(),
               orderedQuantity: z.number().positive(),
               unitPricePaise: z.number().int().nonnegative(),
               discountType: z.nativeEnum(DiscountType).optional().nullable(),
@@ -346,6 +350,7 @@ salesRouter.post(
 
           lineRecords.push({
             productId: prod.id,
+            variantId: l.variantId || null,
             skuSnapshot: prod.sku,
             orderedQuantity: l.orderedQuantity,
             unitSymbol: prod.unit.symbol,
@@ -495,18 +500,16 @@ salesRouter.post(
             WHERE "organizationId" = ${so.organizationId}::uuid
               AND "productId" = ${line.productId}::uuid
               AND "warehouseId" = ${so.warehouseId}::uuid
+              AND (("variantId" IS NULL AND ${line.variantId}::uuid IS NULL) OR "variantId" = ${line.variantId}::uuid)
               AND ("onHandQuantity" - "reservedQuantity") >= ${qty}::decimal
           `;
 
           if (updatedRows === 0) {
-            const bal = await tx.inventoryBalance.findUnique({
-              where: {
-                organizationId_productId_warehouseId: {
-                  organizationId: so.organizationId,
-                  productId: line.productId,
-                  warehouseId: so.warehouseId,
-                },
-              },
+            const bal = await findInventoryBalance(tx, {
+              organizationId: so.organizationId,
+              productId: line.productId,
+              variantId: line.variantId,
+              warehouseId: so.warehouseId,
             });
             const avail = bal ? Number(bal.onHandQuantity) - Number(bal.reservedQuantity) : 0;
             throw new AppError(
@@ -520,6 +523,7 @@ salesRouter.post(
             data: {
               organizationId: so.organizationId,
               productId: line.productId,
+              variantId: line.variantId,
               warehouseId: so.warehouseId,
               salesOrderId: so.id,
               quantity: qty,
@@ -528,14 +532,11 @@ salesRouter.post(
           });
 
           // Check low stock alert
-          const postBal = await tx.inventoryBalance.findUnique({
-            where: {
-              organizationId_productId_warehouseId: {
-                organizationId: so.organizationId,
-                productId: line.productId,
-                warehouseId: so.warehouseId,
-              },
-            },
+          const postBal = await findInventoryBalance(tx, {
+            organizationId: so.organizationId,
+            productId: line.productId,
+            variantId: line.variantId,
+            warehouseId: so.warehouseId,
           });
           if (postBal) {
             const available = Number(postBal.onHandQuantity) - Number(postBal.reservedQuantity);
@@ -864,7 +865,7 @@ salesRouter.post(
       const dispatched = await prisma.$transaction(async (tx) => {
         const shipment = await tx.shipment.findFirst({
           where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
-          include: { lines: true, salesOrder: true },
+          include: { lines: { include: { salesOrderLine: true } }, salesOrder: true },
         });
         if (!shipment) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Shipment not found.');
         if (shipment.status !== ShipmentStatus.DRAFT) {
@@ -883,15 +884,15 @@ salesRouter.post(
 
         for (const line of shipment.lines) {
           const qty = Number(line.dispatchQuantity);
-          const bal = await tx.inventoryBalance.findUniqueOrThrow({
-            where: {
-              organizationId_productId_warehouseId: {
-                organizationId: shipment.organizationId,
-                productId: line.productId,
-                warehouseId: shipment.warehouseId,
-              },
-            },
+          const bal = await findInventoryBalance(tx, {
+            organizationId: shipment.organizationId,
+            productId: line.productId,
+            variantId: line.salesOrderLine.variantId,
+            warehouseId: shipment.warehouseId,
           });
+          if (!bal) {
+            throw new AppError(422, ERROR_CODES.INSUFFICIENT_STOCK, 'Inventory balance not found for dispatch.');
+          }
 
           const avgCost = Number(bal.averageUnitCostPaise);
           const cogsPaise = Math.round(qty * avgCost);
@@ -930,6 +931,7 @@ salesRouter.post(
               organizationId: shipment.organizationId,
               movementNumber: movNum,
               productId: line.productId,
+              variantId: line.salesOrderLine.variantId,
               warehouseId: shipment.warehouseId,
               movementType: StockMovementType.SALES_DISPATCH,
               referenceType: 'SHIPMENT',

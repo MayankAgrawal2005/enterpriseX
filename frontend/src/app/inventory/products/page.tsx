@@ -2,16 +2,31 @@
 
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatINR, PaginatedResult, rupeesToPaise } from '@enterprisex/shared';
 import { AppShell } from '@/components/AppShell';
 import { StatusPill } from '@/components/StatusPill';
 import { apiFetch, ApiClientError, QUERY_KEYS } from '@/lib/api';
 
+interface ProductVariantItem {
+  id: string;
+  sku: string;
+  variantName: string;
+  attributeValues: Record<string, string>;
+  purchasePricePaise?: number;
+  sellingPricePaise: number;
+  reorderLevel: number;
+  availableStock: number;
+  status: string;
+}
+
 interface ProductItem {
   id: string;
   sku: string;
   name: string;
+  productType?: 'SIMPLE' | 'VARIABLE';
+  hasVariants?: boolean;
   category: { id: string; name: string };
   unit: { id: string; symbol: string };
   taxRate: { id: string; name: string; percentage: number };
@@ -20,6 +35,21 @@ interface ProductItem {
   reorderLevel: number;
   availableStock: number;
   status: string;
+  variants?: ProductVariantItem[];
+}
+
+interface DraftAttribute {
+  name: string;
+  valuesText: string;
+}
+
+interface DraftVariant {
+  sku: string;
+  variantName: string;
+  attributeValues: Record<string, string>;
+  purchasePrice: string;
+  sellingPrice: string;
+  reorderLevel: string;
 }
 
 export default function ProductsPage() {
@@ -28,9 +58,12 @@ export default function ProductsPage() {
   const [showAdd, setShowAdd] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editSellingRupees, setEditSellingRupees] = useState('');
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
   const [form, setForm] = useState({
     name: '',
     sku: '',
+    productType: 'SIMPLE' as 'SIMPLE' | 'VARIABLE',
     categoryId: '',
     unitId: '',
     taxRateId: '',
@@ -38,6 +71,12 @@ export default function ProductsPage() {
     sellingPrice: '',
     reorderLevel: '10',
   });
+
+  const [attributes, setAttributes] = useState<DraftAttribute[]>([
+    { name: 'Size', valuesText: 'M, L' },
+    { name: 'Colour', valuesText: 'White, Blue' },
+  ]);
+  const [variants, setVariants] = useState<DraftVariant[]>([]);
 
   const { data } = useQuery({
     queryKey: [...QUERY_KEYS.products, search],
@@ -61,26 +100,104 @@ export default function ProductsPage() {
     await qc.invalidateQueries({ queryKey: QUERY_KEYS.dashboard });
   }
 
+  function generateVariantCombinations() {
+    const validAttrs = attributes
+      .map((a) => ({
+        name: a.name.trim(),
+        values: a.valuesText
+          .split(',')
+          .map((v) => v.trim())
+          .filter(Boolean),
+      }))
+      .filter((a) => a.name && a.values.length > 0);
+
+    if (validAttrs.length === 0) {
+      toast.error('Add at least one attribute with comma-separated values.');
+      return;
+    }
+
+    let combos: Array<Record<string, string>> = [{}];
+    for (const attr of validAttrs) {
+      const next: Array<Record<string, string>> = [];
+      for (const c of combos) {
+        for (const val of attr.values) {
+          next.push({ ...c, [attr.name]: val });
+        }
+      }
+      combos = next;
+    }
+
+    const baseSku = (form.sku || 'PRD').trim().toUpperCase();
+    const generated: DraftVariant[] = combos.map((combo) => {
+      const vals = Object.values(combo);
+      const suffix = vals.map((v) => v.slice(0, 3).toUpperCase()).join('-');
+      return {
+        sku: `${baseSku}-${suffix}`,
+        variantName: vals.join(' / '),
+        attributeValues: combo,
+        purchasePrice: form.purchasePrice || '0',
+        sellingPrice: form.sellingPrice || '0',
+        reorderLevel: form.reorderLevel || '5',
+      };
+    });
+    setVariants(generated);
+  }
+
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     try {
+      const payload: Record<string, unknown> = {
+        name: form.name,
+        sku: form.sku,
+        productType: form.productType,
+        categoryId: form.categoryId,
+        unitId: form.unitId,
+        taxRateId: form.taxRateId,
+        purchasePricePaise: rupeesToPaise(form.purchasePrice || '0'),
+        sellingPricePaise: rupeesToPaise(form.sellingPrice || '0'),
+        reorderLevel: Number(form.reorderLevel || 0),
+      };
+
+      if (form.productType === 'VARIABLE') {
+        if (variants.length === 0) {
+          toast.error('Generate or add at least one variant for a Variable product.');
+          return;
+        }
+        payload.attributes = attributes
+          .map((a) => ({
+            name: a.name.trim(),
+            values: a.valuesText.split(',').map((v) => v.trim()).filter(Boolean),
+          }))
+          .filter((a) => a.name && a.values.length > 0);
+        payload.variants = variants.map((v) => ({
+          sku: v.sku,
+          variantName: v.variantName,
+          attributeValues: v.attributeValues,
+          purchasePricePaise: rupeesToPaise(v.purchasePrice || form.purchasePrice || '0'),
+          sellingPricePaise: rupeesToPaise(v.sellingPrice || form.sellingPrice || '0'),
+          reorderLevel: Number(v.reorderLevel || 0),
+        }));
+      }
+
       await apiFetch('/master/products', {
         method: 'POST',
-        body: JSON.stringify({
-          name: form.name,
-          sku: form.sku,
-          categoryId: form.categoryId,
-          unitId: form.unitId,
-          taxRateId: form.taxRateId,
-          purchasePricePaise: rupeesToPaise(form.purchasePrice),
-          sellingPricePaise: rupeesToPaise(form.sellingPrice),
-          reorderLevel: Number(form.reorderLevel),
-        }),
+        body: JSON.stringify(payload),
       });
       await invalidateAll();
       toast.success('Product created successfully.');
       setShowAdd(false);
-      setForm({ name: '', sku: '', categoryId: '', unitId: '', taxRateId: '', purchasePrice: '', sellingPrice: '', reorderLevel: '10' });
+      setVariants([]);
+      setForm({
+        name: '',
+        sku: '',
+        productType: 'SIMPLE',
+        categoryId: '',
+        unitId: '',
+        taxRateId: '',
+        purchasePrice: '',
+        sellingPrice: '',
+        reorderLevel: '10',
+      });
     } catch (err) {
       toast.error(err instanceof ApiClientError ? err.message : 'Failed to create product.');
     }
@@ -132,25 +249,131 @@ export default function ProductsPage() {
         </div>
 
         {showAdd && (
-          <form onSubmit={handleCreate} className="ex-card p-5 grid sm:grid-cols-3 gap-3">
-            <input placeholder="Product Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
-            <input placeholder="SKU (e.g. PRD-006)" value={form.sku} onChange={(e) => setForm({ ...form, sku: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
-            <select value={form.categoryId} onChange={(e) => setForm({ ...form, categoryId: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
-              <option value="">Select Category</option>
-              {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
-            <select value={form.unitId} onChange={(e) => setForm({ ...form, unitId: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
-              <option value="">Select Unit</option>
-              {units.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.symbol})</option>)}
-            </select>
-            <select value={form.taxRateId} onChange={(e) => setForm({ ...form, taxRateId: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
-              <option value="">Select Tax Rate</option>
-              {taxRates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-            </select>
-            <input type="number" step="0.01" placeholder="Default Purchase Price (INR)" value={form.purchasePrice} onChange={(e) => setForm({ ...form, purchasePrice: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
-            <input type="number" step="0.01" placeholder="Default Selling Price (INR)" value={form.sellingPrice} onChange={(e) => setForm({ ...form, sellingPrice: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
-            <input type="number" placeholder="Reorder Level" value={form.reorderLevel} onChange={(e) => setForm({ ...form, reorderLevel: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
-            <div className="sm:col-span-3 flex gap-2">
+          <form onSubmit={handleCreate} className="ex-card p-5 space-y-4">
+            <div className="grid sm:grid-cols-3 gap-3">
+              <input placeholder="Product Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
+              <input placeholder="Base SKU (e.g. SHIRT-BASE)" value={form.sku} onChange={(e) => setForm({ ...form, sku: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
+              <select value={form.productType} onChange={(e) => setForm({ ...form, productType: e.target.value as 'SIMPLE' | 'VARIABLE' })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm">
+                <option value="SIMPLE">Simple Product</option>
+                <option value="VARIABLE">Variable Product (Sizes / Colours / Variants)</option>
+              </select>
+              <select value={form.categoryId} onChange={(e) => setForm({ ...form, categoryId: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
+                <option value="">Select Category</option>
+                {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+              <select value={form.unitId} onChange={(e) => setForm({ ...form, unitId: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
+                <option value="">Select Unit</option>
+                {units.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.symbol})</option>)}
+              </select>
+              <select value={form.taxRateId} onChange={(e) => setForm({ ...form, taxRateId: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
+                <option value="">Select Tax Rate</option>
+                {taxRates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              </select>
+              <input type="number" step="0.01" placeholder="Default Purchase Price (INR)" value={form.purchasePrice} onChange={(e) => setForm({ ...form, purchasePrice: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
+              <input type="number" step="0.01" placeholder="Default Selling Price (INR)" value={form.sellingPrice} onChange={(e) => setForm({ ...form, sellingPrice: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
+              <input type="number" placeholder="Reorder Level" value={form.reorderLevel} onChange={(e) => setForm({ ...form, reorderLevel: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
+            </div>
+
+            {form.productType === 'VARIABLE' && (
+              <div className="p-4 rounded-lg bg-[#F7F4EB] border border-[#E4E0D6] space-y-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[#24465F]">Product Attributes & Variants</span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAttributes([...attributes, { name: '', valuesText: '' }])}
+                      className="px-2.5 py-1 rounded border border-[#E4E0D6] bg-white inline-flex items-center gap-1"
+                    >
+                      <Plus className="h-3 w-3" /> Add Attribute
+                    </button>
+                    <button
+                      type="button"
+                      onClick={generateVariantCombinations}
+                      className="px-3 py-1 rounded bg-[#24465F] text-white font-semibold"
+                    >
+                      Generate Variants
+                    </button>
+                  </div>
+                </div>
+
+                {attributes.map((attr, idx) => (
+                  <div key={idx} className="grid sm:grid-cols-5 gap-2 items-center">
+                    <input
+                      placeholder="Attribute (e.g. Size)"
+                      value={attr.name}
+                      onChange={(e) => {
+                        const next = [...attributes];
+                        next[idx].name = e.target.value;
+                        setAttributes(next);
+                      }}
+                      className="px-2.5 py-1.5 rounded border border-[#E4E0D6] bg-white sm:col-span-2"
+                    />
+                    <input
+                      placeholder="Values comma-separated (e.g. S, M, L)"
+                      value={attr.valuesText}
+                      onChange={(e) => {
+                        const next = [...attributes];
+                        next[idx].valuesText = e.target.value;
+                        setAttributes(next);
+                      }}
+                      className="px-2.5 py-1.5 rounded border border-[#E4E0D6] bg-white sm:col-span-2"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setAttributes(attributes.filter((_, i) => i !== idx))}
+                      className="text-[#991B1B] inline-flex items-center gap-1"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Remove
+                    </button>
+                  </div>
+                ))}
+
+                {variants.length > 0 && (
+                  <div className="overflow-x-auto pt-2">
+                    <table className="w-full text-xs bg-white rounded-lg border border-[#E4E0D6]">
+                      <thead className="bg-[#EFEADF]">
+                        <tr>
+                          <th className="p-2 text-left">Variant SKU</th>
+                          <th className="p-2 text-left">Variant Name</th>
+                          <th className="p-2 text-left">Purchase (INR)</th>
+                          <th className="p-2 text-left">Selling (INR)</th>
+                          <th className="p-2 text-left">Reorder</th>
+                          <th className="p-2"></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {variants.map((v, i) => (
+                          <tr key={i} className="border-t border-[#E4E0D6]">
+                            <td className="p-1.5">
+                              <input value={v.sku} onChange={(e) => { const n = [...variants]; n[i].sku = e.target.value; setVariants(n); }} className="w-full px-2 py-1 border rounded" required />
+                            </td>
+                            <td className="p-1.5">
+                              <input value={v.variantName} onChange={(e) => { const n = [...variants]; n[i].variantName = e.target.value; setVariants(n); }} className="w-full px-2 py-1 border rounded" required />
+                            </td>
+                            <td className="p-1.5">
+                              <input type="number" step="0.01" value={v.purchasePrice} onChange={(e) => { const n = [...variants]; n[i].purchasePrice = e.target.value; setVariants(n); }} className="w-24 px-2 py-1 border rounded" required />
+                            </td>
+                            <td className="p-1.5">
+                              <input type="number" step="0.01" value={v.sellingPrice} onChange={(e) => { const n = [...variants]; n[i].sellingPrice = e.target.value; setVariants(n); }} className="w-24 px-2 py-1 border rounded" required />
+                            </td>
+                            <td className="p-1.5">
+                              <input type="number" value={v.reorderLevel} onChange={(e) => { const n = [...variants]; n[i].reorderLevel = e.target.value; setVariants(n); }} className="w-16 px-2 py-1 border rounded" required />
+                            </td>
+                            <td className="p-1.5">
+                              <button type="button" onClick={() => setVariants(variants.filter((_, idx) => idx !== i))} className="text-[#991B1B]">
+                                Remove
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex gap-2">
               <button type="submit" className="ex-btn-emerald px-4 py-2 text-sm font-medium">Save Product</button>
               <button type="button" onClick={() => setShowAdd(false)} className="px-4 py-2 text-sm rounded-lg border border-[#E4E0D6]">Cancel</button>
             </div>
@@ -163,6 +386,7 @@ export default function ProductsPage() {
               <tr>
                 <th className="p-3">SKU</th>
                 <th className="p-3">Product Name</th>
+                <th className="p-3">Type</th>
                 <th className="p-3">Category</th>
                 <th className="p-3">Unit</th>
                 <th className="p-3">Purchase Price</th>
@@ -174,30 +398,63 @@ export default function ProductsPage() {
             </thead>
             <tbody className="divide-y divide-[#E4E0D6]">
               {(data?.items ?? []).map((p) => (
-                <tr key={p.id}>
-                  <td className="p-3 font-medium">{p.sku}</td>
-                  <td className="p-3">{p.name}</td>
-                  <td className="p-3">{p.category.name}</td>
-                  <td className="p-3">{p.unit.symbol}</td>
-                  <td className="p-3">{p.purchasePricePaise !== undefined ? formatINR(p.purchasePricePaise) : '-'}</td>
-                  <td className="p-3">
-                    {editingId === p.id ? (
-                      <div className="flex gap-1">
-                        <input value={editSellingRupees} onChange={(e) => setEditSellingRupees(e.target.value)} className="w-20 px-2 py-1 border rounded text-xs" />
-                        <button onClick={() => handleUpdatePrice(p.id)} className="text-xs text-[#287D64] font-semibold">Save</button>
-                      </div>
-                    ) : (
-                      formatINR(p.sellingPricePaise)
-                    )}
-                  </td>
-                  <td className="p-3 font-medium">{p.availableStock} {p.unit.symbol}</td>
-                  <td className="p-3"><StatusPill status={p.status} /></td>
-                  <td className="p-3 space-x-2 text-xs">
-                    <button onClick={() => { setEditingId(p.id); setEditSellingRupees(String(p.sellingPricePaise / 100)); }} className="text-[#24465F] hover:underline">Edit</button>
-                    <button onClick={() => handleArchiveToggle(p)} className="text-[#64748B] hover:underline">{p.status === 'ACTIVE' ? 'Archive' : 'Restore'}</button>
-                    <button onClick={() => handleDelete(p.id)} className="text-[#991B1B] hover:underline">Delete</button>
-                  </td>
-                </tr>
+                <React.Fragment key={p.id}>
+                  <tr>
+                    <td className="p-3 font-medium">{p.sku}</td>
+                    <td className="p-3">
+                      <div className="font-medium">{p.name}</div>
+                      {p.hasVariants && p.variants && (
+                        <button
+                          onClick={() => setExpandedId(expandedId === p.id ? null : p.id)}
+                          className="text-[11px] text-[#287D64] hover:underline"
+                        >
+                          {expandedId === p.id ? 'Hide' : 'View'} {p.variants.length} variants
+                        </button>
+                      )}
+                    </td>
+                    <td className="p-3 text-xs">{p.productType || 'SIMPLE'}</td>
+                    <td className="p-3">{p.category.name}</td>
+                    <td className="p-3">{p.unit.symbol}</td>
+                    <td className="p-3">{p.purchasePricePaise !== undefined ? formatINR(p.purchasePricePaise) : '-'}</td>
+                    <td className="p-3">
+                      {editingId === p.id ? (
+                        <div className="flex gap-1">
+                          <input value={editSellingRupees} onChange={(e) => setEditSellingRupees(e.target.value)} className="w-20 px-2 py-1 border rounded text-xs" />
+                          <button onClick={() => handleUpdatePrice(p.id)} className="text-xs text-[#287D64] font-semibold">Save</button>
+                        </div>
+                      ) : (
+                        formatINR(p.sellingPricePaise)
+                      )}
+                    </td>
+                    <td className="p-3 font-medium">{p.availableStock} {p.unit.symbol}</td>
+                    <td className="p-3"><StatusPill status={p.status} /></td>
+                    <td className="p-3 space-x-2 text-xs">
+                      <button onClick={() => { setEditingId(p.id); setEditSellingRupees(String(p.sellingPricePaise / 100)); }} className="text-[#24465F] hover:underline">Edit</button>
+                      <button onClick={() => handleArchiveToggle(p)} className="text-[#64748B] hover:underline">{p.status === 'ACTIVE' ? 'Archive' : 'Restore'}</button>
+                      <button onClick={() => handleDelete(p.id)} className="text-[#991B1B] hover:underline">Delete</button>
+                    </td>
+                  </tr>
+                  {expandedId === p.id && p.variants && (
+                    <tr className="bg-[#F7F4EB]/70">
+                      <td colSpan={10} className="p-3">
+                        <div className="grid sm:grid-cols-3 gap-2 text-xs">
+                          {p.variants.map((v) => (
+                            <div key={v.id} className="p-2.5 rounded border border-[#E4E0D6] bg-white flex justify-between">
+                              <div>
+                                <div className="font-semibold text-[#24465F]">{v.sku}</div>
+                                <div className="text-[#64748B]">{v.variantName}</div>
+                              </div>
+                              <div className="text-right">
+                                <div>{formatINR(v.sellingPricePaise)}</div>
+                                <div className="text-[#287D64] font-medium">Avail: {v.availableStock}</div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
               ))}
             </tbody>
           </table>

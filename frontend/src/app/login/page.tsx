@@ -33,13 +33,16 @@ export default function LoginPage() {
 
     setLoading(true);
     try {
-      const data = await apiFetch<{ user: unknown }>('/auth/login', {
+      const data = await apiFetch<{ user: { role?: string }; redirectPath?: string }>('/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email: email.trim(), password, rememberMe }),
       });
       queryClient.setQueryData(QUERY_KEYS.me, data.user);
       toast.success('Signed in successfully.');
-      router.push('/dashboard');
+      const target =
+        data.redirectPath ||
+        (data.user?.role === 'PLATFORM_SUPER_ADMIN' ? '/platform/dashboard' : '/dashboard');
+      router.push(target);
     } catch (err) {
       const msg = err instanceof ApiClientError ? err.message : 'Unable to sign in.';
       setErrorMsg(msg);
@@ -131,6 +134,15 @@ export default function LoginPage() {
             {loading && <Loader2 className="h-4 w-4 animate-spin" />}
             {loading ? 'Signing In...' : 'Sign In'}
           </button>
+
+          <div className="pt-2 text-center border-t border-[#E4E0D6]">
+            <p className="text-xs text-[#64748B]">
+              New business on EnterpriseX?{' '}
+              <Link href="/register-company" className="text-[#287D64] font-semibold hover:underline">
+                Register Company
+              </Link>
+            </p>
+          </div>
         </form>
       </div>
     </div>

@@ -7,13 +7,15 @@ import {
   RecordStatus,
   UserRole,
 } from '@prisma/client';
-import { ERROR_CODES } from '@enterprisex/shared';
+import { DOC_PREFIXES, ERROR_CODES, ORG_ASSIGNABLE_ROLES } from '@enterprisex/shared';
 import { prisma } from '../../config/prisma';
 import { env } from '../../config/env';
-import { authenticate, requireRoles } from '../../middleware/auth';
+import { authenticate, requireOrgScope, requireRoles } from '../../middleware/auth';
 import { AppError, sendPaginated, sendSuccess } from '../../utils/errors';
 import { generateOpaqueToken, sha256Hex } from '../../utils/crypto';
 import { recordAuditEvent } from '../../utils/audit';
+import { nextDocumentNumber } from '../../utils/sequence';
+import { assertPlanLimit } from '../../utils/planLimits';
 import { sendTransactionalEmail } from '../../integrations/brevo';
 import { isRedisHealthy } from '../../config/redis';
 import { isPythonServiceHealthy } from '../../integrations/pythonClient';
@@ -27,7 +29,7 @@ import {
 } from '../../integrations/vendorMock';
 
 export const adminRouter = Router();
-adminRouter.use(authenticate);
+adminRouter.use(authenticate, requireOrgScope);
 
 // ---- Organization ----
 adminRouter.get('/organization', async (req, res, next) => {
@@ -97,6 +99,7 @@ adminRouter.post('/branches', requireRoles(UserRole.ERP_ADMIN), async (req, res,
       managerUserId: z.string().uuid().optional().nullable(),
     });
     const body = schema.parse(req.body);
+    await assertPlanLimit(req.auth!.organizationId, 'BRANCH');
     const created = await prisma.branch.create({
       data: {
         organizationId: req.auth!.organizationId,
@@ -245,6 +248,7 @@ adminRouter.post('/warehouses', requireRoles(UserRole.ERP_ADMIN), async (req, re
       description: z.string().optional(),
     });
     const body = schema.parse(req.body);
+    await assertPlanLimit(req.auth!.organizationId, 'WAREHOUSE');
     const created = await prisma.warehouse.create({
       data: {
         organizationId: req.auth!.organizationId,
@@ -343,7 +347,7 @@ adminRouter.post('/staff', requireRoles(UserRole.ERP_ADMIN), async (req, res, ne
       fullName: z.string().min(2),
       email: z.string().email(),
       phone: z.string().optional(),
-      employeeCode: z.string().min(3),
+      employeeCode: z.string().min(3).optional().or(z.literal('')),
       role: z.nativeEnum(UserRole),
       primaryBranchId: z.string().uuid(),
       primaryDepartmentId: z.string().uuid(),
@@ -352,8 +356,24 @@ adminRouter.post('/staff', requireRoles(UserRole.ERP_ADMIN), async (req, res, ne
       sendInvitationEmail: z.boolean().optional().default(true),
     });
     const body = schema.parse(req.body);
+    if (!ORG_ASSIGNABLE_ROLES.includes(body.role as (typeof ORG_ASSIGNABLE_ROLES)[number])) {
+      throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Cannot assign platform-level role inside an organization.');
+    }
+
     const email = body.email.trim().toLowerCase();
     const orgId = req.auth!.organizationId;
+    await assertPlanLimit(orgId, 'STAFF');
+
+    const [branch, department] = await Promise.all([
+      prisma.branch.findFirst({ where: { id: body.primaryBranchId, organizationId: orgId } }),
+      prisma.department.findFirst({ where: { id: body.primaryDepartmentId, organizationId: orgId } }),
+    ]);
+    if (!branch) {
+      throw new AppError(400, ERROR_CODES.VALIDATION_ERROR, 'Selected branch does not belong to this organization.');
+    }
+    if (!department) {
+      throw new AppError(400, ERROR_CODES.VALIDATION_ERROR, 'Selected department does not belong to this organization.');
+    }
 
     const existingEmail = await prisma.user.findUnique({ where: { email } });
     if (existingEmail) {
@@ -362,24 +382,36 @@ adminRouter.post('/staff', requireRoles(UserRole.ERP_ADMIN), async (req, res, ne
       });
     }
 
-    const existingCode = await prisma.user.findUnique({
-      where: { organizationId_employeeCode: { organizationId: orgId, employeeCode: body.employeeCode } },
-    });
-    if (existingCode) {
-      throw new AppError(409, ERROR_CODES.DUPLICATE_CODE, 'Employee code already exists.', {
-        employeeCode: 'Employee code already exists.',
+    if (body.employeeCode && body.employeeCode.trim()) {
+      const existingCode = await prisma.user.findUnique({
+        where: {
+          organizationId_employeeCode: {
+            organizationId: orgId,
+            employeeCode: body.employeeCode.trim().toUpperCase(),
+          },
+        },
       });
+      if (existingCode) {
+        throw new AppError(409, ERROR_CODES.DUPLICATE_CODE, 'Employee code already exists.', {
+          employeeCode: 'Employee code already exists.',
+        });
+      }
     }
 
     const rawToken = generateOpaqueToken(32);
     const user = await prisma.$transaction(async (tx) => {
+      const resolvedEmployeeCode =
+        body.employeeCode && body.employeeCode.trim()
+          ? body.employeeCode.trim().toUpperCase()
+          : await nextDocumentNumber(tx, orgId, DOC_PREFIXES.EMPLOYEE);
+
       const created = await tx.user.create({
         data: {
           organizationId: orgId,
           fullName: body.fullName.trim(),
           email,
           phone: body.phone || null,
-          employeeCode: body.employeeCode.trim().toUpperCase(),
+          employeeCode: resolvedEmployeeCode,
           role: body.role,
           primaryBranchId: body.primaryBranchId,
           primaryDepartmentId: body.primaryDepartmentId,
@@ -467,6 +499,9 @@ adminRouter.patch('/staff/:id', requireRoles(UserRole.ERP_ADMIN), async (req, re
       approvalLimitPaise: z.number().int().nonnegative().optional().nullable(),
     });
     const body = schema.parse(req.body);
+    if (body.role && !ORG_ASSIGNABLE_ROLES.includes(body.role as (typeof ORG_ASSIGNABLE_ROLES)[number])) {
+      throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Cannot assign platform-level role inside an organization.');
+    }
     const updated = await prisma.user.updateMany({
       where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
       data: body,
@@ -920,6 +955,139 @@ adminRouter.post('/system/consistency-check', requireRoles(UserRole.ERP_ADMIN), 
         reservedExceedsOnHand: invalidReservations.length,
         pendingOutboxEvents: pendingOutbox,
       },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- Onboarding Checklist (Derived from actual DB counts) ----
+adminRouter.get('/onboarding-checklist', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    const orgId = req.auth!.organizationId;
+    const [
+      org,
+      branchCount,
+      departmentCount,
+      warehouseCount,
+      managerCount,
+      procurementCount,
+      warehouseOpCount,
+      salesCount,
+      financeCount,
+      activeApprovalRuleCount,
+      categoryCount,
+      productCount,
+      vendorCount,
+      customerCount,
+      budgetCount,
+      postedJournalCount,
+      dismissedAudit,
+    ] = await Promise.all([
+      prisma.organization.findUnique({ where: { id: orgId } }),
+      prisma.branch.count({ where: { organizationId: orgId, status: RecordStatus.ACTIVE } }),
+      prisma.department.count({ where: { organizationId: orgId, status: RecordStatus.ACTIVE } }),
+      prisma.warehouse.count({ where: { organizationId: orgId, status: RecordStatus.ACTIVE } }),
+      prisma.user.count({ where: { organizationId: orgId, role: UserRole.DEPARTMENT_MANAGER } }),
+      prisma.user.count({ where: { organizationId: orgId, role: UserRole.PROCUREMENT_OFFICER } }),
+      prisma.user.count({ where: { organizationId: orgId, role: UserRole.WAREHOUSE_OPERATOR } }),
+      prisma.user.count({ where: { organizationId: orgId, role: UserRole.SALES_USER } }),
+      prisma.user.count({ where: { organizationId: orgId, role: UserRole.FINANCE_OFFICER } }),
+      prisma.approvalRule.count({ where: { organizationId: orgId, isActive: true } }),
+      prisma.productCategory.count({ where: { organizationId: orgId, status: RecordStatus.ACTIVE } }),
+      prisma.product.count({ where: { organizationId: orgId, status: RecordStatus.ACTIVE } }),
+      prisma.vendor.count({ where: { organizationId: orgId, status: RecordStatus.ACTIVE } }),
+      prisma.customer.count({ where: { organizationId: orgId, status: RecordStatus.ACTIVE } }),
+      prisma.departmentBudget.count({ where: { organizationId: orgId } }),
+      prisma.journalEntry.count({ where: { organizationId: orgId, status: 'POSTED' } }),
+      prisma.auditEvent.findFirst({
+        where: { organizationId: orgId, action: 'ONBOARDING_CHECKLIST_DISMISSED' },
+      }),
+    ]);
+
+    const profileCompleted = Boolean(org?.name && org?.email && org?.phone && org?.addressLine1 && org?.city);
+    const tasks = [
+      { key: 'company_profile', label: 'Complete Company Profile', route: '/admin/organization', completed: profileCompleted },
+      { key: 'first_branch', label: 'Create First Branch', route: '/admin/branches', completed: branchCount > 0 },
+      { key: 'departments', label: 'Create Departments', route: '/admin/departments', completed: departmentCount > 0, hint: branchCount === 0 ? 'Create a branch first.' : undefined },
+      { key: 'first_warehouse', label: 'Create First Warehouse', route: '/admin/warehouses', completed: warehouseCount > 0, hint: branchCount === 0 ? 'Create a branch first.' : undefined },
+      { key: 'invite_manager', label: 'Invite Department Manager', route: '/admin/staff', completed: managerCount > 0, hint: departmentCount === 0 ? 'Create a department before assigning a manager.' : undefined },
+      { key: 'invite_procurement', label: 'Invite Procurement Officer', route: '/admin/staff', completed: procurementCount > 0 },
+      { key: 'invite_warehouse', label: 'Invite Warehouse Operator', route: '/admin/staff', completed: warehouseOpCount > 0, hint: warehouseCount === 0 ? 'Create a warehouse before assigning a Warehouse Operator.' : undefined },
+      { key: 'invite_sales', label: 'Invite Sales User', route: '/admin/staff', completed: salesCount > 0 },
+      { key: 'invite_finance', label: 'Invite Finance Officer', route: '/admin/staff', completed: financeCount > 0 },
+      { key: 'approval_rules', label: 'Configure Approval Rules', route: '/admin/approval-rules', completed: activeApprovalRuleCount > 0, hint: managerCount === 0 ? 'Create an eligible Department Manager and configure approval rules before submitting orders.' : undefined },
+      { key: 'categories', label: 'Configure Product Categories', route: '/admin/categories', completed: categoryCount > 0 },
+      { key: 'products', label: 'Create Products', route: '/inventory/products', completed: productCount > 0 },
+      { key: 'vendors', label: 'Create Vendors', route: '/procurement/vendors', completed: vendorCount > 0 },
+      { key: 'customers', label: 'Create Customers', route: '/sales/customers', completed: customerCount > 0 },
+      { key: 'department_budget', label: 'Configure Department Budget', route: '/management/budgets', completed: budgetCount > 0 },
+      { key: 'opening_balances', label: 'Configure Opening Financial Balances', route: '/finance/journals', completed: postedJournalCount > 0 },
+    ];
+
+    const completedCount = tasks.filter((t) => t.completed).length;
+    return sendSuccess(res, {
+      dismissed: Boolean(dismissedAudit),
+      completedCount,
+      totalCount: tasks.length,
+      remainingCount: tasks.length - completedCount,
+      tasks,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.post('/onboarding-checklist/dismiss', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    await prisma.$transaction(async (tx) => {
+      await recordAuditEvent(tx, {
+        organizationId: req.auth!.organizationId,
+        actorUserId: req.auth!.userId,
+        actorRole: req.auth!.role,
+        action: 'ONBOARDING_CHECKLIST_DISMISSED',
+        module: 'ADMIN',
+        entityType: 'Organization',
+        entityId: req.auth!.organizationId,
+        requestId: res.locals.requestId as string,
+      });
+    });
+    return sendSuccess(res, { dismissed: true }, 'Setup checklist dismissed.');
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- Organization Subscription (Read-Only for ERP_ADMIN) ----
+adminRouter.get('/subscription', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
+  try {
+    const orgId = req.auth!.organizationId;
+    const [subscription, activeStaff, activeBranches, activeWarehouses, activeProducts, invoices] = await Promise.all([
+      prisma.companySubscription.findFirst({
+        where: { organizationId: orgId },
+        orderBy: { createdAt: 'desc' },
+        include: { plan: true },
+      }),
+      prisma.user.count({ where: { organizationId: orgId, accountStatus: AccountStatus.ACTIVE } }),
+      prisma.branch.count({ where: { organizationId: orgId, status: RecordStatus.ACTIVE } }),
+      prisma.warehouse.count({ where: { organizationId: orgId, status: RecordStatus.ACTIVE } }),
+      prisma.product.count({ where: { organizationId: orgId, status: RecordStatus.ACTIVE } }),
+      prisma.platformBillingInvoice.findMany({
+        where: { organizationId: orgId },
+        orderBy: { createdAt: 'desc' },
+        take: 20,
+      }),
+    ]);
+
+    return sendSuccess(res, {
+      subscription,
+      usage: {
+        activeStaff,
+        activeBranches,
+        activeWarehouses,
+        activeProducts,
+      },
+      invoices,
     });
   } catch (err) {
     next(err);

@@ -1,4 +1,8 @@
 export const DOC_PREFIXES = {
+  REGISTRATION: 'REG',
+  ORGANIZATION: 'ORG',
+  SUBSCRIPTION: 'SUB',
+  PLATFORM_INVOICE: 'PINV',
   EMPLOYEE: 'EMP',
   VENDOR: 'VND',
   CUSTOMER: 'CUS',
@@ -173,4 +177,33 @@ export const FinancialPeriodStatus = {
   OPEN: 'OPEN',
   CLOSED: 'CLOSED',
   LOCKED: 'LOCKED',
+} as const;
+
+export const RegistrationStatus = {
+  PENDING: 'PENDING',
+  UNDER_REVIEW: 'UNDER_REVIEW',
+  APPROVED: 'APPROVED',
+  REJECTED: 'REJECTED',
+  CANCELLED: 'CANCELLED',
+} as const;
+
+export const OrganizationLifecycleStatus = {
+  PENDING_ACTIVATION: 'PENDING_ACTIVATION',
+  ACTIVE: 'ACTIVE',
+  SUSPENDED: 'SUSPENDED',
+  INACTIVE: 'INACTIVE',
+} as const;
+
+export const SubscriptionStatus = {
+  TRIAL: 'TRIAL',
+  ACTIVE: 'ACTIVE',
+  PAST_DUE: 'PAST_DUE',
+  EXPIRED: 'EXPIRED',
+  CANCELLED: 'CANCELLED',
+  SUSPENDED: 'SUSPENDED',
+} as const;
+
+export const ProductType = {
+  SIMPLE: 'SIMPLE',
+  VARIABLE: 'VARIABLE',
 } as const;

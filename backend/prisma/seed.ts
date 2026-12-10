@@ -529,48 +529,44 @@ async function main() {
     productIds[p.sku] = prod.id;
 
     // Main Warehouse opening balance (idempotent)
-    await prisma.inventoryBalance.upsert({
-      where: {
-        organizationId_productId_warehouseId: {
+    const existingWh1Bal = await prisma.inventoryBalance.findFirst({
+      where: { organizationId: org.id, productId: prod.id, variantId: null, warehouseId: wh1.id },
+    });
+    if (!existingWh1Bal) {
+      await prisma.inventoryBalance.create({
+        data: {
           organizationId: org.id,
           productId: prod.id,
+          variantId: null,
           warehouseId: wh1.id,
+          onHandQuantity: p.openingQty,
+          reservedQuantity: 0,
+          inTransitQuantity: 0,
+          averageUnitCostPaise: p.purchasePricePaise,
+          carryingValuePaise: p.openingQty * p.purchasePricePaise,
         },
-      },
-      update: {},
-      create: {
-        organizationId: org.id,
-        productId: prod.id,
-        warehouseId: wh1.id,
-        onHandQuantity: p.openingQty,
-        reservedQuantity: 0,
-        inTransitQuantity: 0,
-        averageUnitCostPaise: p.purchasePricePaise,
-        carryingValuePaise: p.openingQty * p.purchasePricePaise,
-      },
-    });
+      });
+    }
 
     // Secondary Warehouse zero balance
-    await prisma.inventoryBalance.upsert({
-      where: {
-        organizationId_productId_warehouseId: {
+    const existingWh2Bal = await prisma.inventoryBalance.findFirst({
+      where: { organizationId: org.id, productId: prod.id, variantId: null, warehouseId: wh2.id },
+    });
+    if (!existingWh2Bal) {
+      await prisma.inventoryBalance.create({
+        data: {
           organizationId: org.id,
           productId: prod.id,
+          variantId: null,
           warehouseId: wh2.id,
+          onHandQuantity: 0,
+          reservedQuantity: 0,
+          inTransitQuantity: 0,
+          averageUnitCostPaise: 0,
+          carryingValuePaise: 0,
         },
-      },
-      update: {},
-      create: {
-        organizationId: org.id,
-        productId: prod.id,
-        warehouseId: wh2.id,
-        onHandQuantity: 0,
-        reservedQuantity: 0,
-        inTransitQuantity: 0,
-        averageUnitCostPaise: 0,
-        carryingValuePaise: 0,
-      },
-    });
+      });
+    }
   }
 
   // 13. Financial Period (April-March)
@@ -779,6 +775,96 @@ async function main() {
       template:
         'You are the EnterpriseX ERP Assistant. Answer strictly using authorized organization data and cite source document numbers. Never invent monetary totals.',
       isActive: true,
+    },
+  });
+
+  // 19. SaaS Platform: Free Demo Plan, Settings, Super Admin, and Demo Org Subscription
+  const freePlan = await prisma.subscriptionPlan.upsert({
+    where: { code: 'FREE-DEMO' },
+    update: {},
+    create: {
+      name: 'Free Demo',
+      code: 'FREE-DEMO',
+      description: 'Default free demonstration plan for EnterpriseX SaaS evaluation.',
+      billingInterval: 'FREE',
+      pricePaise: 0,
+      maxActiveStaff: 20,
+      maxActiveBranches: 5,
+      maxActiveWarehouses: 5,
+      maxActiveProducts: 100,
+      maxStorageMb: 500,
+      aiEnabled: true,
+      advancedReportsEnabled: true,
+      displayOrder: 1,
+      status: RecordStatus.ACTIVE,
+    },
+  });
+
+  const existingPlatformSettings = await prisma.platformSettings.findFirst();
+  if (!existingPlatformSettings) {
+    await prisma.platformSettings.create({
+      data: {
+        platformName: 'EnterpriseX',
+        supportEmail: process.env.EMAIL_FROM || 'support@enterprisex.local',
+        defaultPlanId: freePlan.id,
+        companyRegistrationEnabled: true,
+        requireManualApproval: true,
+        defaultTimezone: 'Asia/Kolkata',
+        defaultCurrency: 'INR',
+        aiPlatformEnabled: true,
+        maintenanceMode: false,
+      },
+    });
+  }
+
+  for (const [prefix, lastNumber] of [
+    ['REG', 0],
+    ['ORG', 1],
+    ['SUB', 1],
+    ['PINV', 0],
+  ] as Array<[string, number]>) {
+    await prisma.platformSequence.upsert({
+      where: { prefix },
+      update: {},
+      create: { prefix, lastNumber },
+    });
+  }
+
+  const existingSub = await prisma.companySubscription.findFirst({
+    where: { organizationId: org.id },
+  });
+  if (!existingSub) {
+    await prisma.companySubscription.create({
+      data: {
+        subscriptionNumber: 'SUB-0001',
+        organizationId: org.id,
+        planId: freePlan.id,
+        planNameSnapshot: freePlan.name,
+        pricePaiseSnapshot: freePlan.pricePaise,
+        billingInterval: freePlan.billingInterval,
+        paymentStatus: 'PAID',
+        status: 'ACTIVE',
+      },
+    });
+  }
+
+  const superAdminEmail = (process.env.PLATFORM_ADMIN_EMAIL || 'superadmin@enterprisex.com').toLowerCase();
+  const superAdminPass = process.env.PLATFORM_ADMIN_PASSWORD || demoPassword;
+  const superAdminHash = await bcrypt.hash(superAdminPass, 10);
+
+  await prisma.user.upsert({
+    where: { email: superAdminEmail },
+    update: {},
+    create: {
+      organizationId: null,
+      employeeCode: 'PLAT-0001',
+      fullName: 'Platform Admin',
+      email: superAdminEmail,
+      phone: '+91-9000000000',
+      passwordHash: superAdminHash,
+      role: UserRole.PLATFORM_SUPER_ADMIN,
+      accountStatus: AccountStatus.ACTIVE,
+      invitationStatus: InvitationStatus.ACCEPTED,
     },
   });
 

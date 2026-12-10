@@ -32,7 +32,16 @@ function NewSalesOrderForm() {
   });
   const { data: products } = useQuery({
     queryKey: [...QUERY_KEYS.products, 'active'],
-    queryFn: () => apiFetch<PaginatedResult<{ id: string; sku: string; name: string; sellingPricePaise: number }>>('/master/products?activeOnly=true&pageSize=50'),
+    queryFn: () =>
+      apiFetch<
+        PaginatedResult<{
+          id: string;
+          sku: string;
+          name: string;
+          sellingPricePaise: number;
+          variants?: Array<{ id: string; sku: string; variantName: string; sellingPricePaise: number }>;
+        }>
+      >('/master/products?activeOnly=true&pageSize=50'),
   });
 
   const [form, setForm] = useState({
@@ -42,6 +51,7 @@ function NewSalesOrderForm() {
     departmentId: '',
     expectedDeliveryDate: new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10),
     productId: initialProductId,
+    variantId: '',
     orderedQuantity: '5',
     unitPrice: '3000',
   });
@@ -59,7 +69,7 @@ function NewSalesOrderForm() {
           departmentId: form.departmentId,
           expectedDeliveryDate: form.expectedDeliveryDate,
           submitForApproval,
-          lines: [{ productId: form.productId, orderedQuantity: Number(form.orderedQuantity), unitPricePaise: rupeesToPaise(form.unitPrice) }],
+          lines: [{ productId: form.productId, variantId: form.variantId || null, orderedQuantity: Number(form.orderedQuantity), unitPricePaise: rupeesToPaise(form.unitPrice) }],
         }),
       });
       await qc.invalidateQueries({ queryKey: QUERY_KEYS.salesOrders });
@@ -94,14 +104,38 @@ function NewSalesOrderForm() {
         </select>
         <input type="date" value={form.expectedDeliveryDate} onChange={(e) => setForm({ ...form, expectedDeliveryDate: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
       </div>
-      <div className="border-t border-[#E4E0D6] pt-4 grid sm:grid-cols-3 gap-3">
+      <div className="border-t border-[#E4E0D6] pt-4 grid sm:grid-cols-4 gap-3">
         <select value={form.productId} onChange={(e) => {
           const p = products?.items.find((x) => x.id === e.target.value);
-          setForm({ ...form, productId: e.target.value, unitPrice: p ? String(p.sellingPricePaise / 100) : form.unitPrice });
+          setForm({ ...form, productId: e.target.value, variantId: '', unitPrice: p ? String(p.sellingPricePaise / 100) : form.unitPrice });
         }} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
           <option value="">Select Product</option>
           {(products?.items ?? []).map((p) => <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>)}
         </select>
+        {(() => {
+          const selectedProd = products?.items.find((x) => x.id === form.productId);
+          if (!selectedProd?.variants?.length) return null;
+          return (
+            <select
+              value={form.variantId}
+              onChange={(e) => {
+                const v = selectedProd.variants?.find((x) => x.id === e.target.value);
+                setForm({
+                  ...form,
+                  variantId: e.target.value,
+                  unitPrice: v ? String(v.sellingPricePaise / 100) : form.unitPrice,
+                });
+              }}
+              className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm"
+              required
+            >
+              <option value="">Select Variant</option>
+              {selectedProd.variants.map((v) => (
+                <option key={v.id} value={v.id}>{v.sku} — {v.variantName}</option>
+              ))}
+            </select>
+          );
+        })()}
         <input type="number" placeholder="Quantity" value={form.orderedQuantity} onChange={(e) => setForm({ ...form, orderedQuantity: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
         <input type="number" placeholder="Unit Selling Price (INR)" value={form.unitPrice} onChange={(e) => setForm({ ...form, unitPrice: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
       </div>
