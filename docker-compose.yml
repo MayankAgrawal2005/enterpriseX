@@ -53,10 +53,16 @@ services:
       dockerfile: backend/Dockerfile
     env_file:
       - ./backend/.env
+    volumes:
+      - ./backend/certs:/app/backend/certs:ro
     environment:
       PORT: "4000"
       PYTHON_SERVICE_URL: "http://python:8000"
       REDIS_URL: "redis://redis:6379"
+      WORKER_MODE: "embedded"
+      DATABASE_SSL_CA_PATH: "/app/backend/certs/prod-ca-2021 (2).crt"
+      PGSSLROOTCERT: "/app/backend/certs/prod-ca-2021 (2).crt"
+      NODE_EXTRA_CA_CERTS: "/app/backend/certs/prod-ca-2021 (2).crt"
     ports:
       - "4000:4000"
     depends_on:

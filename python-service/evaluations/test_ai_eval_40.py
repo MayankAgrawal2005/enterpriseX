@@ -84,7 +84,8 @@ def test_ai_retrieval_authorization_eval(case):
     assert len(res) == case["expected_count"]
 
 
-def test_ai_grounded_mock_answer_mode_label():
+def test_ai_grounded_mock_answer_mode_label(monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER", "mock")
     out = generate_grounded_mock_answer(
         AiAnswerRequest(
             question="Summary?",

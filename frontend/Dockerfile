@@ -26,5 +26,6 @@ COPY --from=base /app/frontend/package.json ./frontend/package.json
 COPY --from=base /app/frontend/next.config.ts ./frontend/next.config.ts
 
 USER nextjs
+COPY --from=base /app/package.json ./package.json
 EXPOSE 3000
 CMD ["npm", "run", "start", "--workspace=frontend"]

@@ -16,6 +16,7 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   DIRECT_URL: z.string().optional(),
   TEST_DATABASE_URL: z.string().optional(),
+  DATABASE_SSL_CA_PATH: z.string().optional().default(''),
 
   JWT_ACCESS_SECRET: z.string().min(16, 'JWT_ACCESS_SECRET must be at least 16 chars'),
   JWT_REFRESH_SECRET: z.string().min(16, 'JWT_REFRESH_SECRET must be at least 16 chars'),
@@ -50,6 +51,7 @@ const envSchema = z.object({
   RAZORPAY_KEY_SECRET: z.string().optional().default(''),
   RAZORPAY_WEBHOOK_SECRET: z.string().optional().default(''),
   PAYMENT_MODE: z.string().default('test'),
+  RAZORPAY_ENABLED: z.string().default('false').transform((v) => v === 'true'),
 
   AI_ENABLED: z.string().default('false').transform((v) => v === 'true'),
   AI_PROVIDER: z.enum(['disabled', 'mock', 'openai_compatible', 'local']).default('disabled'),

@@ -187,7 +187,6 @@ aiRouter.post('/chat', aiRateLimiter, async (req, res, next) => {
                 .join('\n');
       }
     } else {
-      // Optionally delegate to Python AI service for RAG/LLM if configured
       const pyAi = await callPythonService<{ answer: string; citations: string[] }>(
         '/internal/v1/ai/answer',
         {
@@ -202,10 +201,44 @@ aiRouter.post('/chat', aiRateLimiter, async (req, res, next) => {
         },
         res.locals.requestId as string
       );
-      answer =
-        pyAi?.answer ??
-        `[Mock AI Mode] Based on your authorized ${req.auth!.role} scope: ${lowStockItems.length} low-stock item(s), ${pendingPOs.length} pending PO(s), and ${pendingApprovals.length} pending approval(s). Ask about low stock, purchase orders, invoices, or approvals for details.`;
-      if (pyAi?.citations) citations.push(...pyAi.citations);
+      if (env.AI_PROVIDER === 'openai_compatible') {
+        if (pyAi?.answer) {
+          answer = pyAi.answer;
+          if (pyAi.citations) citations.push(...pyAi.citations);
+        } else if (env.AI_BASE_URL && env.AI_API_KEY) {
+          const llmRes = await fetch(`${env.AI_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${env.AI_API_KEY}`,
+            },
+            body: JSON.stringify({
+              model: env.AI_MODEL,
+              max_tokens: env.AI_MAX_OUTPUT_TOKENS,
+              messages: [
+                {
+                  role: 'system',
+                  content: `You are the EnterpriseX ERP Assistant. User role: ${req.auth!.role}. Grounded authorized counts: low_stock=${lowStockItems.length}, pending_pos=${pendingPOs.length}, pending_approvals=${pendingApprovals.length}. Never invent monetary totals.`,
+                },
+                { role: 'user', content: body.message },
+              ],
+            }),
+            signal: AbortSignal.timeout(env.AI_REQUEST_TIMEOUT_MS),
+          });
+          if (!llmRes.ok) {
+            throw new AppError(503, ERROR_CODES.DEPENDENCY_UNAVAILABLE, 'AI provider is temporarily unavailable. Core ERP operations remain available.');
+          }
+          const llmJson = (await llmRes.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          answer = llmJson.choices?.[0]?.message?.content || 'No response generated.';
+        } else {
+          throw new AppError(503, ERROR_CODES.DEPENDENCY_UNAVAILABLE, 'Live AI provider is not configured.');
+        }
+      } else {
+        answer =
+          pyAi?.answer ??
+          `[Mock AI Mode] Based on your authorized ${req.auth!.role} scope: ${lowStockItems.length} low-stock item(s), ${pendingPOs.length} pending PO(s), and ${pendingApprovals.length} pending approval(s). Ask about low stock, purchase orders, invoices, or approvals for details.`;
+        if (pyAi?.citations) citations.push(...pyAi.citations);
+      }
     }
 
     if (env.AI_PROVIDER === 'mock' && !answer.startsWith('[Mock AI Mode]')) {

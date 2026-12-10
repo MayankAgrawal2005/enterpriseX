@@ -84,3 +84,42 @@ export async function createSignedDownloadUrl(params: {
   const body = (await res.json()) as { signedURL?: string };
   return `${env.SUPABASE_URL.replace(/\/$/, '')}/storage/v1${body.signedURL ?? ''}`;
 }
+
+export async function deleteFromSupabaseStorage(params: {
+  bucket: string;
+  objectKey: string;
+}): Promise<void> {
+  if (!isSupabaseStorageConfigured()) {
+    throw new AppError(503, ERROR_CODES.DEPENDENCY_UNAVAILABLE, 'Supabase Storage is not configured.');
+  }
+  const url = `${env.SUPABASE_URL.replace(/\/$/, '')}/storage/v1/object/${params.bucket}/${params.objectKey}`;
+  const res = await fetch(url, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok && res.status !== 404) {
+    throw new AppError(503, ERROR_CODES.DEPENDENCY_UNAVAILABLE, 'Failed to delete object from Supabase Storage.');
+  }
+}
+
+export async function listSupabaseBuckets(): Promise<Array<{ id: string; name: string; public: boolean }>> {
+  if (!isSupabaseStorageConfigured()) {
+    throw new AppError(503, ERROR_CODES.DEPENDENCY_UNAVAILABLE, 'Supabase Storage is not configured.');
+  }
+  const url = `${env.SUPABASE_URL.replace(/\/$/, '')}/storage/v1/bucket`;
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    throw new AppError(503, ERROR_CODES.DEPENDENCY_UNAVAILABLE, 'Failed to list Supabase Storage buckets.');
+  }
+  return (await res.json()) as Array<{ id: string; name: string; public: boolean }>;
+}

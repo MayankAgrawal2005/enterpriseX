@@ -24,6 +24,7 @@ import { publicPaymentRouter } from './modules/payments/publicPayment.routes';
 import { notificationsRouter } from './modules/notifications/notifications.routes';
 import { reportsRouter } from './modules/reports/reports.routes';
 import { aiRouter } from './modules/ai/ai.routes';
+import { documentsRouter } from './modules/documents/documents.routes';
 
 export function createApp() {
   const app = express();
@@ -92,6 +93,7 @@ export function createApp() {
   app.use('/api/v1/notifications', notificationsRouter);
   app.use('/api/v1/reports', reportsRouter);
   app.use('/api/v1/ai', aiRouter);
+  app.use('/api/v1/documents', documentsRouter);
 
   app.use((_req, res) => {
     res.status(404).json({

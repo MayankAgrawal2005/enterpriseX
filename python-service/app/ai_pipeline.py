@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from typing import Dict, List, Optional
+import httpx
 from pydantic import BaseModel
 
 
@@ -62,9 +64,44 @@ class AiAnswerRequest(BaseModel):
 
 
 def generate_grounded_mock_answer(req: AiAnswerRequest) -> dict:
+    provider = os.getenv("AI_PROVIDER", "mock")
     low = req.context_summary.get("low_stock_count", 0)
     pos = req.context_summary.get("pending_po_count", 0)
     apps = req.context_summary.get("pending_approvals_count", 0)
+
+    if provider == "openai_compatible":
+        base_url = os.getenv("AI_BASE_URL", "").rstrip("/")
+        api_key = os.getenv("AI_API_KEY", "")
+        model = os.getenv("AI_MODEL", "openai/gpt-oss-20b")
+        timeout_s = float(os.getenv("AI_REQUEST_TIMEOUT_SECONDS", "30"))
+        max_tokens = int(os.getenv("AI_MAX_OUTPUT_TOKENS", "800"))
+        if not base_url or not api_key:
+            raise RuntimeError("AI_PROVIDER=openai_compatible requires AI_BASE_URL and AI_API_KEY")
+        with httpx.Client(timeout=timeout_s) as client:
+            resp = client.post(
+                f"{base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={
+                    "model": model,
+                    "max_tokens": max_tokens,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": (
+                                f"You are the EnterpriseX ERP Assistant. User role: {req.role}. "
+                                f"Authorized summary: {low} low-stock item(s), {pos} pending PO(s), "
+                                f"{apps} pending approval(s). Never invent monetary totals."
+                            ),
+                        },
+                        {"role": "user", "content": req.question},
+                    ],
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+            return {"answer": content, "citations": [], "provider": "openai_compatible", "model": model}
+
     return {
         "answer": (
             f"[Mock AI Mode] Authorized summary for {req.role}: "
