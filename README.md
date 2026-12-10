@@ -39,17 +39,7 @@ flowchart LR
 | `FINANCE_OFFICER` | Finance Officer | Chart of Accounts, Journals, GL, 3-Way Matching, Invoices, Payments, Reconciliation |
 | `DEPARTMENT_MANAGER` | Department Manager | Pending Approvals, Approval History, Department Budgets, Executive Reports |
 
-## Demo Accounts (Demo-Enabled Environments Only)
 
-Password for all 7 demo accounts: `12345678` (configured via `DEMO_SEED_PASSWORD` when `ENABLE_DEMO_SEED=true`).
-
-- `superadmin@enterprisex.com` (`PLAT-0001` — Platform Super Administrator)
-- `admin@enterprisex.com` (`EMP-0001` — ERP Administrator)
-- `procurement@enterprisex.com` (`EMP-0002` — Procurement Officer)
-- `warehouse@enterprisex.com` (`EMP-0003` — Warehouse Operator)
-- `sales@enterprisex.com` (`EMP-0004` — Sales User)
-- `finance@enterprisex.com` (`EMP-0005` — Finance Officer)
-- `manager@enterprisex.com` (`EMP-0006` — Department Manager)
 
 ## Local Development & Commands
 
