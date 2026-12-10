@@ -206,4 +206,112 @@ describe('SaaS Multi-Tenant Platform, Isolation & Product Variants', () => {
       .send({ email: `vikram-${uniqueB}@example.com`, password: 'Password@123' });
     expect(blockedLogin.status).toBe(403);
   });
+
+  it('handles >5s simulated DB latency, rolls back injected failures completely, and prevents concurrent duplicate approvals', async () => {
+    const superAdmin = await prisma.user.findUniqueOrThrow({ where: { email: 'superadmin@enterprisex.com' } });
+
+    // 1. >5s simulated DB latency succeeds under 60s timeout
+    const uniqueSlow = Date.now() + 2;
+    const slowProv = await OrganizationProvisioningService.provisionOrganization({
+      companyName: `Slow Latency Co ${uniqueSlow}`,
+      industry: 'Retail',
+      companyEmail: `slow-${uniqueSlow}@example.com`,
+      companyPhone: '9876511111',
+      addressLine1: '1 Slow St',
+      city: 'Jaipur',
+      state: 'Rajasthan',
+      pinCode: '302001',
+      planId: freePlanId,
+      adminFullName: 'Slow Admin',
+      adminEmail: `slow-admin-${uniqueSlow}@example.com`,
+      adminPhone: '9876511112',
+      sendActivationEmail: true,
+      actorUserId: superAdmin.id,
+      actorRole: UserRole.PLATFORM_SUPER_ADMIN,
+      testSimulateDelayMs: 5500,
+    });
+    expect(slowProv.alreadyProvisioned).toBe(false);
+    expect(slowProv.organization.code).toMatch(/^ORG-\d{4}$/);
+
+    const [rulesCount, stepCount, permCount, outboxCount] = await Promise.all([
+      prisma.approvalRule.count({ where: { organizationId: slowProv.organization.id } }),
+      prisma.approvalRuleStep.count({ where: { approvalRule: { organizationId: slowProv.organization.id } } }),
+      prisma.rolePermission.count({ where: { organizationId: slowProv.organization.id } }),
+      prisma.outboxEvent.count({ where: { organizationId: slowProv.organization.id, eventType: 'COMPANY_ADMIN_ACTIVATION' } }),
+    ]);
+    expect(rulesCount).toBe(8);
+    expect(stepCount).toBe(8);
+    expect(permCount).toBeGreaterThan(0);
+    expect(outboxCount).toBe(1);
+
+    // 2. Injected failure mid-transaction rolls back 100% of records
+    const uniqueFail = Date.now() + 3;
+    await expect(
+      OrganizationProvisioningService.provisionOrganization({
+        companyName: `Rollback Co ${uniqueFail}`,
+        industry: 'Electronics',
+        companyEmail: `fail-${uniqueFail}@example.com`,
+        companyPhone: '9876522221',
+        addressLine1: '2 Fail St',
+        city: 'Surat',
+        state: 'Gujarat',
+        pinCode: '395001',
+        planId: freePlanId,
+        adminFullName: 'Fail Admin',
+        adminEmail: `fail-admin-${uniqueFail}@example.com`,
+        adminPhone: '9876522222',
+        sendActivationEmail: true,
+        actorUserId: superAdmin.id,
+        actorRole: UserRole.PLATFORM_SUPER_ADMIN,
+        testInjectFailureAfterOrg: true,
+      })
+    ).rejects.toThrow('INJECTED_PROVISIONING_FAILURE');
+
+    const [leakedOrg, leakedUser] = await Promise.all([
+      prisma.organization.findFirst({ where: { name: `Rollback Co ${uniqueFail}` } }),
+      prisma.user.findUnique({ where: { email: `fail-admin-${uniqueFail}@example.com` } }),
+    ]);
+    expect(leakedOrg).toBeNull();
+    expect(leakedUser).toBeNull();
+
+    // 3. Concurrent approval requests produce exactly 1 organization and 1 admin
+    const uniqueConc = Date.now() + 4;
+    const regConc = await request(app)
+      .post('/api/v1/public/register-company')
+      .send({
+        companyName: `Concurrent Co ${uniqueConc}`,
+        industry: 'Furniture',
+        companyEmail: `conc-${uniqueConc}@example.com`,
+        companyPhone: '9876533331',
+        addressLine1: '3 Conc St',
+        city: 'Kochi',
+        state: 'Kerala',
+        pinCode: '682001',
+        country: 'India',
+        adminFullName: 'Conc Admin',
+        adminEmail: `conc-admin-${uniqueConc}@example.com`,
+        adminPhone: '9876533332',
+        selectedPlanId: freePlanId,
+        acceptedTerms: true,
+        acceptedPrivacy: true,
+      });
+    expect(regConc.status).toBe(201);
+    const regConcId = regConc.body.data.id;
+
+    const [res1, res2] = await Promise.all([
+      request(app).post(`/api/v1/platform/registrations/${regConcId}/approve`).set('Cookie', superAdminCookie).send({}),
+      request(app).post(`/api/v1/platform/registrations/${regConcId}/approve`).set('Cookie', superAdminCookie).send({}),
+    ]);
+    expect(res1.status).toBe(200);
+    expect(res2.status).toBe(200);
+
+    const orgsCreated = await prisma.organization.count({ where: { name: `Concurrent Co ${uniqueConc}` } });
+    const adminsCreated = await prisma.user.count({ where: { email: `conc-admin-${uniqueConc}@example.com` } });
+    expect(orgsCreated).toBe(1);
+    expect(adminsCreated).toBe(1);
+
+    // 4. Existing demo organization EX-DEMO remains preserved
+    const demoOrg = await prisma.organization.findUnique({ where: { code: 'EX-DEMO' } });
+    expect(demoOrg).not.toBeNull();
+  }, 20000);
 });

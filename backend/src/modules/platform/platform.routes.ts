@@ -644,33 +644,34 @@ platformRouter.post('/registrations/:id/approve', async (req, res, next) => {
       adminEmail: reg.adminEmail,
       adminPhone: reg.adminPhone,
       sendActivationEmail: body.sendActivationEmail,
+      reviewRemarks: body.remarks,
       actorUserId: req.auth!.userId,
       actorRole: req.auth!.role,
       requestId: res.locals.requestId as string,
     });
 
-    const updatedReg = await prisma.companyRegistration.update({
-      where: { id: reg.id },
-      data: {
-        status: RegistrationStatus.APPROVED,
-        selectedPlanId: body.planId || reg.selectedPlanId,
-        reviewedByUserId: req.auth!.userId,
-        reviewedAt: new Date(),
-        adminRemarks: body.remarks?.trim() || null,
-        provisionedOrgId: provisioned.organization.id,
-      },
-    });
+    if (provisioned.alreadyProvisioned) {
+      return sendSuccess(
+        res,
+        {
+          registration: provisioned.registration,
+          organization: provisioned.organization,
+          alreadyApproved: true,
+        },
+        'Registration was already approved.'
+      );
+    }
 
     return sendSuccess(
       res,
       {
-        registration: updatedReg,
+        registration: provisioned.registration,
         organization: provisioned.organization,
         adminUser: provisioned.adminUser,
         activationToken: provisioned.activationToken,
         emailDelivery: provisioned.emailDelivery,
       },
-      'Company registration approved and workspace initialized.'
+      'Company approved successfully. Administrator activation invitation has been queued.'
     );
   } catch (err) {
     next(err);

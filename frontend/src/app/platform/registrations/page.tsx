@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Eye, XCircle } from 'lucide-react';
+import { Check, Eye, Loader2, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { AppShell } from '@/components/AppShell';
 import { apiFetch, ApiClientError } from '@/lib/api';
@@ -54,21 +54,32 @@ export default function PlatformRegistrationsPage() {
   }
 
   async function handleApprove() {
-    if (!approveTarget) return;
+    if (!approveTarget || busy) return;
     setBusy(true);
     try {
       await apiFetch(`/platform/registrations/${approveTarget.id}/approve`, {
         method: 'POST',
         body: JSON.stringify({ remarks, sendActivationEmail: true }),
       });
-      toast.success('Company approved and workspace initialized.');
+      toast.success('Company approved successfully. Administrator activation invitation has been queued.');
       setApproveTarget(null);
       setRemarks('');
-      qc.invalidateQueries({ queryKey: ['platform-registrations'] });
-      qc.invalidateQueries({ queryKey: ['platform-companies'] });
-      qc.invalidateQueries({ queryKey: ['platform-dashboard'] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['platform-registrations'] }),
+        qc.invalidateQueries({ queryKey: ['platform-companies'] }),
+        qc.invalidateQueries({ queryKey: ['platform-dashboard'] }),
+        qc.invalidateQueries({ queryKey: ['platform-admins'] }),
+        qc.invalidateQueries({ queryKey: ['platform-users'] }),
+        qc.invalidateQueries({ queryKey: ['platform-subscriptions'] }),
+        qc.invalidateQueries({ queryKey: ['platform-notifications'] }),
+      ]);
     } catch (err) {
-      toast.error(err instanceof ApiClientError ? err.message : 'Approval failed.');
+      await qc.invalidateQueries({ queryKey: ['platform-registrations'] });
+      if (err instanceof ApiClientError && (err.statusCode >= 500 || err.code === 'TRANSACTION_TIMEOUT')) {
+        toast.error('Company approval could not be completed. Please try again.');
+      } else {
+        toast.error(err instanceof ApiClientError ? err.message : 'Company approval could not be completed. Please try again.');
+      }
     } finally {
       setBusy(false);
     }
@@ -211,9 +222,10 @@ export default function PlatformRegistrationsPage() {
                 className="w-full px-3 py-2 rounded-lg border border-[#E4E0D6] text-xs"
               />
               <div className="flex justify-end gap-2">
-                <button onClick={() => setApproveTarget(null)} className="px-4 py-2 text-xs border border-[#E4E0D6] rounded-lg">Cancel</button>
-                <button disabled={busy} onClick={handleApprove} className="ex-btn-emerald px-4 py-2 text-xs font-semibold">
-                  {busy ? 'Provisioning...' : 'Confirm Approval'}
+                <button disabled={busy} onClick={() => setApproveTarget(null)} className="px-4 py-2 text-xs border border-[#E4E0D6] rounded-lg disabled:opacity-50">Cancel</button>
+                <button disabled={busy} onClick={handleApprove} className="ex-btn-emerald px-4 py-2 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60">
+                  {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {busy ? 'Approving Company...' : 'Confirm Approval'}
                 </button>
               </div>
             </div>

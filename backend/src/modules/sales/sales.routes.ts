@@ -158,7 +158,7 @@ salesRouter.post(
           },
           include: { lines: true },
         });
-      });
+      }, { maxWait: 10000, timeout: 25000 });
 
       return sendSuccess(res, created, 'Quotation created.', 201);
     } catch (err) {
@@ -603,7 +603,7 @@ salesRouter.post(
         });
 
         return tx.salesOrder.findUniqueOrThrow({ where: { id: so.id }, include: { lines: true } });
-      });
+      }, { maxWait: 10000, timeout: 25000 });
 
       return sendSuccess(res, confirmed, 'Sales order confirmed and stock reserved.');
     } catch (err) {
@@ -719,7 +719,7 @@ salesRouter.post(
           },
           include: { lines: true },
         });
-      });
+      }, { maxWait: 10000, timeout: 25000 });
       return sendSuccess(res, updated, 'Picking completed.');
     } catch (err) {
       next(err);
@@ -768,7 +768,7 @@ salesRouter.post(
           },
           include: { lines: true },
         });
-      });
+      }, { maxWait: 10000, timeout: 25000 });
       return sendSuccess(res, updated, 'Items packed and ready for shipment.');
     } catch (err) {
       next(err);
@@ -848,7 +848,7 @@ salesRouter.post(
           },
           include: { lines: true },
         });
-      });
+      }, { maxWait: 10000, timeout: 25000 });
 
       return sendSuccess(res, created, 'Shipment draft created.', 201);
     } catch (err) {
@@ -1011,7 +1011,7 @@ salesRouter.post(
           },
           include: { lines: true },
         });
-      });
+      }, { maxWait: 10000, timeout: 25000 });
 
       return sendSuccess(res, dispatched, 'Shipment dispatched and COGS recorded.');
     } catch (err) {
@@ -1140,7 +1140,7 @@ salesRouter.post(
           },
           include: { lines: true },
         });
-      });
+      }, { maxWait: 10000, timeout: 25000 });
       return sendSuccess(res, created, 'Sales return created.', 201);
     } catch (err) {
       next(err);

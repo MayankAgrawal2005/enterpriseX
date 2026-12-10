@@ -179,7 +179,7 @@ inventoryRouter.post(
         }
 
         return grn;
-      });
+      }, { maxWait: 10000, timeout: 25000 });
 
       return sendSuccess(res, created, 'Goods receipt saved successfully.', 201);
     } catch (err) {
@@ -193,16 +193,18 @@ inventoryRouter.post(
   requireRoles(UserRole.ERP_ADMIN, UserRole.WAREHOUSE_OPERATOR),
   async (req, res, next) => {
     try {
-      const posted = await prisma.$transaction((tx) =>
-        postGoodsReceiptAtomic(tx, {
-          organizationId: req.auth!.organizationId,
-          goodsReceiptId: String(req.params.id),
-          actorUserId: req.auth!.userId,
-          actorRole: req.auth!.role,
-          requestId: res.locals.requestId as string,
-          injectTestFailureAfterStock:
-            env.NODE_ENV === 'test' && req.headers['x-test-inject-failure'] === 'AFTER_STOCK_MOVEMENT',
-        })
+      const posted = await prisma.$transaction(
+        (tx) =>
+          postGoodsReceiptAtomic(tx, {
+            organizationId: req.auth!.organizationId,
+            goodsReceiptId: String(req.params.id),
+            actorUserId: req.auth!.userId,
+            actorRole: req.auth!.role,
+            requestId: res.locals.requestId as string,
+            injectTestFailureAfterStock:
+              env.NODE_ENV === 'test' && req.headers['x-test-inject-failure'] === 'AFTER_STOCK_MOVEMENT',
+          }),
+        { maxWait: 10000, timeout: 25000 }
       );
       return sendSuccess(res, posted, 'Goods receipt posted successfully.');
     } catch (err) {

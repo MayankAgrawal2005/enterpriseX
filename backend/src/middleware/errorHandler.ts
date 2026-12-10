@@ -68,6 +68,17 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
         requestId,
       });
     }
+    if (err.code === 'P2028') {
+      logger.error({ code: err.code, requestId, path: req.path }, 'Database transaction timeout');
+      return res.status(503).json({
+        success: false,
+        error: {
+          code: 'TRANSACTION_TIMEOUT',
+          message: 'The operation could not be completed in time and was safely rolled back. Please try again.',
+        },
+        requestId,
+      });
+    }
   }
 
   logger.error({ err, requestId, path: req.path }, 'Unhandled application error');
