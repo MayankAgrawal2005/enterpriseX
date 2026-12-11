@@ -1184,13 +1184,59 @@ financeRouter.post(
       }
 
       const created = await prisma.$transaction(async (tx) => {
+        const invoiceIds = Array.from(new Set(body.allocations.map((allocation) => allocation.vendorInvoiceId)));
+        const invoices = await tx.vendorInvoice.findMany({
+          where: {
+            id: { in: invoiceIds },
+            organizationId: orgId,
+            vendorId: body.vendorId,
+            branch: { is: { organizationId: orgId } },
+            purchaseOrder: { is: { organizationId: orgId, vendorId: body.vendorId } },
+          },
+          select: { id: true, branchId: true, outstandingPaise: true },
+        });
+        if (invoices.length !== invoiceIds.length) {
+          throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Vendor invoice not found.');
+        }
+
+        const invoiceById = new Map(invoices.map((invoice) => [invoice.id, invoice]));
         for (const alloc of body.allocations) {
-          const inv = await tx.vendorInvoice.findFirst({
-            where: { id: alloc.vendorInvoiceId, organizationId: orgId, vendorId: body.vendorId },
-          });
+          const inv = invoiceById.get(alloc.vendorInvoiceId);
           if (!inv) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Vendor invoice not found.');
           if (alloc.allocatedPaise > inv.outstandingPaise) {
             throw new AppError(422, ERROR_CODES.PAYMENT_EXCEEDS_OUTSTANDING, 'Payment amount exceeds outstanding invoice balance.');
+          }
+        }
+
+        let branchId: string | null = null;
+        let departmentId: string | null = null;
+        if (body.submitForApproval) {
+          const transactionBranchIds = Array.from(new Set(invoices.map((invoice) => invoice.branchId)));
+          if (transactionBranchIds.length !== 1) {
+            throw new AppError(
+              422,
+              ERROR_CODES.VALIDATION_ERROR,
+              'A vendor payment submitted for approval must allocate invoices from a single branch.'
+            );
+          }
+          branchId = transactionBranchIds[0];
+          if (
+            req.auth!.role !== UserRole.ERP_ADMIN &&
+            req.auth!.branchIds.length > 0 &&
+            !req.auth!.branchIds.includes(branchId)
+          ) {
+            throw new AppError(403, ERROR_CODES.FORBIDDEN, 'You do not have access to the vendor invoice branch.');
+          }
+
+          departmentId = req.auth!.primaryDepartmentId;
+          if (departmentId) {
+            if (
+              req.auth!.role !== UserRole.ERP_ADMIN &&
+              req.auth!.departmentIds.length > 0 &&
+              !req.auth!.departmentIds.includes(departmentId)
+            ) {
+              throw new AppError(403, ERROR_CODES.FORBIDDEN, 'You do not have access to your primary department.');
+            }
           }
         }
 
@@ -1221,13 +1267,15 @@ financeRouter.post(
             entityId: pay.id,
             entityReference: pay.paymentNumber,
             requestedByUserId: req.auth!.userId,
+            branchId,
+            departmentId,
             amountPaise: pay.amountPaise,
             requestId: res.locals.requestId as string,
           });
         }
 
         return pay;
-      });
+      }, { timeout: 10000 });
 
       return sendSuccess(res, created, 'Vendor payment recorded.', 201);
     } catch (err) {
