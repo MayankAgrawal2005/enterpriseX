@@ -910,7 +910,7 @@ procurementRouter.post(
       const created = await prisma.$transaction(async (tx) => {
         await tx.$queryRaw`
           SELECT "id" FROM "GoodsReceipt"
-          WHERE "id" = ${body.goodsReceiptId} AND "organizationId" = ${orgId}
+          WHERE "id" = ${body.goodsReceiptId}::uuid AND "organizationId" = ${orgId}::uuid
           FOR UPDATE
         `;
         const receipt = await tx.goodsReceipt.findFirst({

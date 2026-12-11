@@ -1157,7 +1157,7 @@ salesRouter.post(
       const created = await prisma.$transaction(async (tx) => {
         await tx.$queryRaw`
           SELECT "id" FROM "Shipment"
-          WHERE "id" = ${body.shipmentId} AND "organizationId" = ${req.auth!.organizationId}
+          WHERE "id" = ${body.shipmentId}::uuid AND "organizationId" = ${req.auth!.organizationId}::uuid
           FOR UPDATE
         `;
         const order = await tx.salesOrder.findFirst({
