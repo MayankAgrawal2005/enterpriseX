@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { useParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -8,6 +8,7 @@ import { formatINR } from '@enterprisex/shared';
 import { AppShell } from '@/components/AppShell';
 import { StatusPill } from '@/components/StatusPill';
 import { apiFetch, ApiClientError, QUERY_KEYS } from '@/lib/api';
+import { SendPurchaseOrderEmailDialog } from '@/components/SendPurchaseOrderEmailDialog';
 
 interface PoDetail {
   id: string;
@@ -18,20 +19,24 @@ interface PoDetail {
   cgstPaise: number;
   sgstPaise: number;
   igstPaise: number;
-  vendor: { name: string; code: string };
+  vendor: { name: string; code: string; email?: string | null };
   warehouse: { name: string };
+  requisition: { id: string; requisitionNumber: string } | null;
   lines: Array<{ id: string; skuSnapshot: string; description: string; orderedQuantity: string; receivedQuantity: string; unitPricePaise: number; lineTotalPaise: number }>;
 }
 
 export default function PurchaseOrderDetailPage() {
   const { id } = useParams<{ id: string }>();
   const qc = useQueryClient();
-  const { data: po } = useQuery({
+  const [emailOpen, setEmailOpen] = useState(false);
+  const [issuing, setIssuing] = useState(false);
+  const { data: po, isLoading, isError } = useQuery({
     queryKey: ['purchase-order', id],
     queryFn: () => apiFetch<PoDetail>(`/procurement/purchase-orders/${id}`),
   });
 
   async function issue() {
+    setIssuing(true);
     try {
       await apiFetch(`/procurement/purchase-orders/${id}/issue`, { method: 'POST' });
       await qc.invalidateQueries({ queryKey: ['purchase-order', id] });
@@ -39,23 +44,42 @@ export default function PurchaseOrderDetailPage() {
       toast.success('Purchase Order issued.');
     } catch (err) {
       toast.error(err instanceof ApiClientError ? err.message : 'Failed to issue PO.');
+    } finally {
+      setIssuing(false);
     }
   }
 
   return (
     <AppShell title={po ? `Purchase Order ${po.poNumber}` : 'Purchase Order'}>
-      {po && (
+      {isLoading ? (
+        <div className="ex-card p-6 animate-pulse text-sm text-[#64748B]">Loading Purchase Order details...</div>
+      ) : isError ? (
+        <div className="ex-card p-6 text-sm text-[#991B1B]">Unable to load Purchase Order details.</div>
+      ) : po && (
         <div className="space-y-4">
           <div className="ex-card p-5 flex flex-wrap justify-between items-center gap-4">
             <div>
               <div className="text-lg font-bold">{po.poNumber}</div>
               <div className="text-xs text-[#64748B]">{po.vendor.name} | {po.warehouse.name}</div>
+              {po.requisition && (
+                <div className="mt-1 text-xs">
+                  Linked Purchase Requisition:{' '}
+                  <a href={`/procurement/requisitions?search=${encodeURIComponent(po.requisition.requisitionNumber)}`} className="font-semibold text-[#24465F] underline">
+                    {po.requisition.requisitionNumber}
+                  </a>
+                </div>
+              )}
             </div>
             <div className="flex items-center gap-3">
               <StatusPill status={po.status} />
               {po.status === 'APPROVED' && (
-                <button onClick={issue} className="ex-btn-emerald px-4 py-2 text-xs font-semibold">
-                  Issue Purchase Order
+                <button disabled={issuing} onClick={issue} className="ex-btn-emerald px-4 py-2 text-xs font-semibold disabled:opacity-50">
+                  {issuing ? 'Issuing Purchase Order...' : 'Issue Purchase Order'}
+                </button>
+              )}
+              {po.status === 'ISSUED' && (
+                <button onClick={() => setEmailOpen(true)} className="px-4 py-2 text-xs font-semibold rounded-lg border border-[#E4E0D6]">
+                  Send / Resend Email
                 </button>
               )}
               <a href={`/api/v1/procurement/purchase-orders/${po.id}/pdf`} target="_blank" rel="noreferrer" className="ex-btn-primary px-4 py-2 text-xs font-semibold">
@@ -92,6 +116,13 @@ export default function PurchaseOrderDetailPage() {
             <div className="flex justify-between font-bold text-base pt-2 border-t border-[#E4E0D6]"><span>Grand Total</span><span>{formatINR(po.grandTotalPaise)}</span></div>
           </div>
         </div>
+      )}
+      {emailOpen && po && (
+        <SendPurchaseOrderEmailDialog
+          purchaseOrderId={po.id}
+          purchaseOrderNumber={po.poNumber}
+          onClose={() => setEmailOpen(false)}
+        />
       )}
     </AppShell>
   );

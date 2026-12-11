@@ -9,6 +9,21 @@ import { generateErpPdfBuffer } from '../../utils/pdf';
 export const reportsRouter = Router();
 reportsRouter.use(authenticate);
 
+function getCurrentBusinessMonthRange(now: Date) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+  }).formatToParts(now);
+  const year = Number(parts.find((part) => part.type === 'year')?.value);
+  const month = Number(parts.find((part) => part.type === 'month')?.value);
+  const offsetMs = 330 * 60 * 1000;
+  return {
+    start: new Date(Date.UTC(year, month - 1, 1) - offsetMs),
+    end: new Date(Date.UTC(year, month, 1) - offsetMs),
+  };
+}
+
 function csvSafeCell(val: string | number): string {
   const s = String(val ?? '');
   const escaped = /^[=+\-@]/.test(s) ? `'${s}` : s;
@@ -38,6 +53,7 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
       budgets,
       journalLines,
       recentAudit,
+      recentPurchaseRequisitions,
     ] = await Promise.all([
       prisma.user.count({ where: { organizationId: orgId, accountStatus: 'ACTIVE' } }),
       prisma.vendor.count({ where: { organizationId: orgId, status: RecordStatus.ACTIVE } }),
@@ -47,7 +63,11 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
       prisma.warehouse.count({ where: { organizationId: orgId, status: RecordStatus.ACTIVE } }),
       prisma.inventoryBalance.findMany({
         where: { organizationId: orgId },
-        include: { product: { select: { sku: true, name: true, reorderLevel: true } }, warehouse: { select: { name: true } } },
+        include: {
+          product: { select: { sku: true, name: true, reorderLevel: true } },
+          variant: { select: { sku: true, variantName: true, reorderLevel: true } },
+          warehouse: { select: { name: true } },
+        },
       }),
       prisma.purchaseOrder.findMany({
         where: { organizationId: orgId },
@@ -77,13 +97,26 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
         orderBy: { createdAt: 'desc' },
         take: 10,
       }),
+      prisma.purchaseRequisition.findMany({
+        where: { organizationId: orgId },
+        select: {
+          id: true,
+          requisitionNumber: true,
+          requestDate: true,
+          estimatedTotalPaise: true,
+          status: true,
+          priority: true,
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+      }),
     ]);
 
     const totalInventoryValuePaise = inventoryBalances.reduce((s, b) => s + b.carryingValuePaise, 0);
     const totalOnHand = inventoryBalances.reduce((s, b) => s + Number(b.onHandQuantity), 0);
     const totalReserved = inventoryBalances.reduce((s, b) => s + Number(b.reservedQuantity), 0);
     const lowStockCount = inventoryBalances.filter(
-      (b) => Number(b.onHandQuantity) - Number(b.reservedQuantity) <= Number(b.product.reorderLevel)
+      (b) => Number(b.onHandQuantity) - Number(b.reservedQuantity) <= Number(b.variant?.reorderLevel ?? b.product.reorderLevel)
     ).length;
 
     const getAccountBalance = (code: string) => {
@@ -106,6 +139,21 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
     const totalBudgetPaise = budgets.reduce((s, b) => s + b.allocatedPaise, 0);
     const committedBudgetPaise = budgets.reduce((s, b) => s + b.committedPaise, 0);
     const actualBudgetPaise = budgets.reduce((s, b) => s + b.actualPaise, 0);
+    const businessMonth = getCurrentBusinessMonthRange(new Date());
+    const monthlyProcurementPaise = purchaseOrders
+      .filter((order) =>
+        order.orderDate >= businessMonth.start &&
+        order.orderDate < businessMonth.end &&
+        ['APPROVED', 'ISSUED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CLOSED'].includes(order.status)
+      )
+      .reduce((sum, order) => sum + order.grandTotalPaise, 0);
+    const monthlySalesPaise = salesOrders
+      .filter((order) =>
+        order.orderDate >= businessMonth.start &&
+        order.orderDate < businessMonth.end &&
+        !['DRAFT', 'PENDING_APPROVAL', 'REJECTED', 'CANCELLED'].includes(order.status)
+      )
+      .reduce((sum, order) => sum + order.grandTotalPaise, 0);
 
     return sendSuccess(res, {
       role,
@@ -127,8 +175,8 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
         salesRevenuePaise,
         cogsPaise,
         grossProfitPaise,
-        monthlyProcurementPaise: purchaseOrders.reduce((s, p) => s + p.grandTotalPaise, 0),
-        monthlySalesPaise: salesOrders.reduce((s, o) => s + o.grandTotalPaise, 0),
+        monthlyProcurementPaise,
+        monthlySalesPaise,
         outstandingPayablesPaise: vendorInvoices.reduce((s, v) => s + v.outstandingPaise, 0),
         outstandingReceivablesPaise: salesInvoices.reduce((s, v) => s + v.outstandingPaise, 0),
         pendingInvoiceMatching: vendorInvoices.filter((v) => v.matchingStatus !== 'MATCHED').length,
@@ -158,6 +206,7 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
         ).map(([warehouse, valuePaise]) => ({ warehouse, valuePaise })),
       },
       recentPurchaseOrders: purchaseOrders.slice(0, 5),
+      recentPurchaseRequisitions,
       recentSalesOrders: salesOrders.slice(0, 5),
       recentAudit,
     });
@@ -378,7 +427,11 @@ reportsRouter.get('/stock-ledger/csv', async (req, res, next) => {
   try {
     const movements = await prisma.stockMovement.findMany({
       where: { organizationId: req.auth!.organizationId },
-      include: { product: { select: { sku: true, name: true } }, warehouse: { select: { name: true } } },
+      include: {
+        product: { select: { sku: true, name: true } },
+        variant: { select: { sku: true, variantName: true } },
+        warehouse: { select: { name: true } },
+      },
       orderBy: { createdAt: 'desc' },
       take: 1000,
     });
@@ -389,8 +442,8 @@ reportsRouter.get('/stock-ledger/csv', async (req, res, next) => {
       [
         m.movementNumber,
         m.createdAt.toISOString(),
-        m.product.sku,
-        m.product.name,
+        m.variant?.sku ?? m.product.sku,
+        m.variant ? `${m.product.name} (${m.variant.variantName})` : m.product.name,
         m.warehouse.name,
         m.movementType,
         m.referenceNumber,

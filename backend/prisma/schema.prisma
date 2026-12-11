@@ -1135,11 +1135,13 @@ model PurchaseReturnLine {
   id                String  @id @default(uuid()) @db.Uuid
   purchaseReturnId  String  @db.Uuid
   productId         String  @db.Uuid
+  variantId         String? @db.Uuid
   returnQuantity    Decimal @db.Decimal(18, 4)
   unitCostPaise     Int
   lineTotalPaise    Int
 
   purchaseReturn PurchaseReturn @relation(fields: [purchaseReturnId], references: [id], onDelete: Cascade)
+  variant        ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Restrict)
 }
 
 // ============================================================================
@@ -1557,6 +1559,7 @@ model SalesReturnLine {
   id             String  @id @default(uuid()) @db.Uuid
   salesReturnId  String  @db.Uuid
   productId      String  @db.Uuid
+  variantId      String? @db.Uuid
   returnQuantity Decimal @db.Decimal(18, 4)
   condition      String  @default("RESELLABLE")
   resolution     String  @default("CREDIT_NOTE")
@@ -1564,6 +1567,7 @@ model SalesReturnLine {
   lineTotalPaise Int
 
   salesReturn SalesReturn @relation(fields: [salesReturnId], references: [id], onDelete: Cascade)
+  variant     ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Restrict)
 }
 
 // ============================================================================
@@ -2163,12 +2167,14 @@ model OutboxEvent {
   status         String    @default("PENDING")
   attempts       Int       @default(0)
   lastError      String?
+  lockedAt       DateTime?
   processedAt    DateTime?
   createdAt      DateTime  @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
 
   @@index([status, createdAt])
+  @@index([status, lockedAt])
 }
 
 model JobExecution {
@@ -2185,6 +2191,8 @@ model JobExecution {
 model EmailDeliveryLog {
   id                String              @id @default(uuid()) @db.Uuid
   organizationId    String              @db.Uuid
+  requestedByUserId String?             @db.Uuid
+  idempotencyKey    String?
   eventType         String
   recipient         String
   templateName      String
@@ -2198,6 +2206,9 @@ model EmailDeliveryLog {
   createdAt         DateTime            @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, idempotencyKey])
+  @@index([organizationId, relatedRecordId, createdAt])
 }
 
 model IntegrationEvent {
@@ -2498,6 +2509,8 @@ model ProductVariant {
   salesOrderLines    SalesOrderLine[]
   vendorInvoiceLines VendorInvoiceLine[]
   salesInvoiceLines  SalesInvoiceLine[]
+  purchaseReturnLines PurchaseReturnLine[]
+  salesReturnLines    SalesReturnLine[]
 
   @@unique([organizationId, sku])
   @@index([organizationId, productId])

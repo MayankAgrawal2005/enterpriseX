@@ -494,7 +494,12 @@ financeRouter.get('/vendor-invoices', async (req, res, next) => {
         include: {
           vendor: { select: { id: true, name: true, code: true } },
           purchaseOrder: { select: { id: true, poNumber: true } },
-          lines: { include: { product: { select: { sku: true, name: true } } } },
+          lines: {
+            include: {
+              product: { select: { sku: true, name: true } },
+              variant: { select: { sku: true, variantName: true } },
+            },
+          },
           matches: { orderBy: { checkedAt: 'desc' }, take: 1 },
         },
       }),
@@ -962,6 +967,7 @@ financeRouter.post(
 
             lineCreates.push({
               productId: sl.productId,
+              variantId: soLine.variantId,
               quantity: uninvoiced,
               unitPricePaise: soLine.unitPricePaise,
               discountPaise: calc.discountPaise,
@@ -1077,7 +1083,11 @@ financeRouter.get('/sales-invoices/:id/pdf', async (req, res, next) => {
   try {
     const sin = await prisma.salesInvoice.findFirst({
       where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
-      include: { organization: true, customer: true, lines: { include: { product: true } } },
+      include: {
+        organization: true,
+        customer: true,
+        lines: { include: { product: true, variant: { select: { sku: true, variantName: true } } } },
+      },
     });
     if (!sin) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Sales invoice not found.');
     const pdf = await generateErpPdfBuffer({
@@ -1099,8 +1109,8 @@ financeRouter.get('/sales-invoices/:id/pdf', async (req, res, next) => {
         { header: 'Line Total', width: 75, align: 'right' },
       ],
       rows: sin.lines.map((l) => [
-        l.product.sku,
-        l.product.name,
+        l.variant?.sku ?? l.product.sku,
+        l.variant ? `${l.product.name} (${l.variant.variantName})` : l.product.name,
         String(Number(l.quantity)),
         formatINR(l.unitPricePaise),
         formatINR(l.taxPaise),

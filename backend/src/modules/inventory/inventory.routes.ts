@@ -6,6 +6,7 @@ import {
   JournalStatus,
   PurchaseOrderStatus,
   QualityStatus,
+  RecordStatus,
   StockAdjustmentStatus,
   StockAdjustmentType,
   StockMovementType,
@@ -23,6 +24,7 @@ import { postGoodsReceiptAtomic } from './goodsReceipt.service';
 import { createApprovalRequestForTransaction } from '../approvals/approval.service';
 import { generateErpPdfBuffer } from '../../utils/pdf';
 import { findInventoryBalance, upsertInventoryBalance } from '../../utils/inventoryBalance';
+import { resolveStockableProduct } from '../../utils/stockableProduct';
 
 export const inventoryRouter = Router();
 inventoryRouter.use(authenticate);
@@ -42,7 +44,12 @@ inventoryRouter.get('/incoming-orders', async (req, res, next) => {
       include: {
         vendor: { select: { id: true, name: true, code: true } },
         warehouse: { select: { id: true, name: true, code: true } },
-        lines: { include: { product: { select: { id: true, name: true, sku: true } } } },
+        lines: {
+          include: {
+            product: { select: { id: true, name: true, sku: true } },
+            variant: { select: { sku: true, variantName: true } },
+          },
+        },
       },
       orderBy: { expectedDeliveryDate: 'asc' },
     });
@@ -68,7 +75,12 @@ inventoryRouter.get('/goods-receipts', async (req, res, next) => {
           vendor: { select: { id: true, name: true } },
           warehouse: { select: { id: true, name: true } },
           purchaseOrder: { select: { id: true, poNumber: true } },
-          lines: { include: { product: { select: { id: true, name: true, sku: true } } } },
+          lines: {
+            include: {
+              product: { select: { id: true, name: true, sku: true } },
+              variant: { select: { sku: true, variantName: true } },
+            },
+          },
         },
       }),
       prisma.goodsReceipt.count({ where }),
@@ -229,7 +241,7 @@ inventoryRouter.get('/goods-receipts/:id/pdf', async (req, res, next) => {
         vendor: true,
         warehouse: true,
         purchaseOrder: true,
-        lines: { include: { product: true } },
+        lines: { include: { product: true, variant: { select: { sku: true, variantName: true } } } },
       },
     });
     if (!grn) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Goods receipt not found.');
@@ -255,8 +267,8 @@ inventoryRouter.get('/goods-receipts/:id/pdf', async (req, res, next) => {
         { header: 'Unit Cost', width: 70, align: 'right' },
       ],
       rows: grn.lines.map((l) => [
-        l.product.sku,
-        l.product.name,
+        l.variant?.sku ?? l.product.sku,
+        l.variant ? `${l.product.name} (${l.variant.variantName})` : l.product.name,
         String(Number(l.receivedQuantity)),
         String(Number(l.acceptedQuantity)),
         String(Number(l.rejectedQuantity)),
@@ -278,6 +290,7 @@ inventoryRouter.get('/stock', async (req, res, next) => {
   try {
     const warehouseId = req.query.warehouseId ? String(req.query.warehouseId) : undefined;
     const search = String(req.query.search || '').trim();
+    if (warehouseId) assertWarehouseAccess(req.auth!, warehouseId);
 
     const balances = await prisma.inventoryBalance.findMany({
       where: {
@@ -355,6 +368,7 @@ inventoryRouter.get('/ledger', async (req, res, next) => {
         orderBy: { createdAt: 'desc' },
         include: {
           product: { select: { sku: true, name: true } },
+          variant: { select: { sku: true, variantName: true } },
           warehouse: { select: { code: true, name: true } },
         },
       }),
@@ -407,6 +421,39 @@ inventoryRouter.post(
       }
 
       const created = await prisma.$transaction(async (tx) => {
+        const [sourceWarehouse, destinationWarehouse] = await Promise.all([
+          tx.warehouse.findFirst({
+            where: { id: body.sourceWarehouseId, organizationId: req.auth!.organizationId, status: RecordStatus.ACTIVE },
+            select: { id: true },
+          }),
+          tx.warehouse.findFirst({
+            where: { id: body.destinationWarehouseId, organizationId: req.auth!.organizationId, status: RecordStatus.ACTIVE },
+            select: { id: true },
+          }),
+        ]);
+        if (!sourceWarehouse || !destinationWarehouse) {
+          throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Source or destination warehouse not found or inactive.');
+        }
+        assertWarehouseAccess(req.auth!, sourceWarehouse.id);
+        assertWarehouseAccess(req.auth!, destinationWarehouse.id);
+
+        const lineData = [];
+        for (const line of body.lines) {
+          const stockable = await resolveStockableProduct(tx, {
+            organizationId: req.auth!.organizationId,
+            productId: line.productId,
+            variantId: line.variantId,
+          });
+          if (!stockable.product.unit.allowsFractionalQuantity && !Number.isInteger(line.transferQuantity)) {
+            throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, `Unit "${stockable.product.unit.symbol}" does not allow fractional quantities.`);
+          }
+          lineData.push({
+            productId: stockable.product.id,
+            variantId: stockable.variant?.id ?? null,
+            transferQuantity: line.transferQuantity,
+          });
+        }
+
         const transferNumber = await nextDocumentNumber(tx, req.auth!.organizationId, DOC_PREFIXES.STOCK_TRANSFER);
         return tx.stockTransfer.create({
           data: {
@@ -419,13 +466,7 @@ inventoryRouter.post(
             reason: body.reason,
             notes: body.notes || null,
             status: StockTransferStatus.APPROVED,
-            lines: {
-              create: body.lines.map((l) => ({
-                productId: l.productId,
-                variantId: l.variantId || null,
-                transferQuantity: l.transferQuantity,
-              })),
-            },
+            lines: { create: lineData },
           },
           include: { lines: true },
         });
@@ -449,6 +490,7 @@ inventoryRouter.post(
           include: { lines: true },
         });
         if (!transfer) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Transfer not found.');
+        assertWarehouseAccess(req.auth!, transfer.sourceWarehouseId);
         if (transfer.status !== StockTransferStatus.APPROVED && transfer.status !== StockTransferStatus.DRAFT) {
           throw new AppError(409, ERROR_CODES.INVALID_STATE_TRANSITION, 'Transfer already dispatched or closed.');
         }
@@ -527,6 +569,7 @@ inventoryRouter.post(
           include: { lines: true },
         });
         if (!transfer) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Transfer not found.');
+        assertWarehouseAccess(req.auth!, transfer.destinationWarehouseId);
         if (transfer.status !== StockTransferStatus.IN_TRANSIT) {
           throw new AppError(409, ERROR_CODES.INVALID_STATE_TRANSITION, 'Transfer must be IN_TRANSIT to be received.');
         }
@@ -565,6 +608,7 @@ inventoryRouter.post(
               organizationId: req.auth!.organizationId,
               movementNumber: movNum,
               productId: line.productId,
+              variantId: line.variantId,
               warehouseId: transfer.destinationWarehouseId,
               movementType: StockMovementType.TRANSFER_IN,
               referenceType: 'STOCK_TRANSFER',
@@ -633,15 +677,30 @@ inventoryRouter.post(
       const orgId = req.auth!.organizationId;
 
       const created = await prisma.$transaction(async (tx) => {
+        const warehouse = await tx.warehouse.findFirst({
+          where: { id: body.warehouseId, organizationId: orgId, status: RecordStatus.ACTIVE },
+          select: { id: true },
+        });
+        if (!warehouse) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Warehouse not found or inactive.');
+        assertWarehouseAccess(req.auth!, warehouse.id);
+
         const adjustmentNumber = await nextDocumentNumber(tx, orgId, DOC_PREFIXES.STOCK_ADJUSTMENT);
         const lineData = [];
         let totalValue = 0;
 
         for (const l of body.lines) {
-          const bal = await findInventoryBalance(tx, {
+          const stockable = await resolveStockableProduct(tx, {
             organizationId: orgId,
             productId: l.productId,
             variantId: l.variantId,
+          });
+          if (!stockable.product.unit.allowsFractionalQuantity && !Number.isInteger(l.adjustmentQuantity)) {
+            throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, `Unit "${stockable.product.unit.symbol}" does not allow fractional quantities.`);
+          }
+          const bal = await findInventoryBalance(tx, {
+            organizationId: orgId,
+            productId: stockable.product.id,
+            variantId: stockable.variant?.id ?? null,
             warehouseId: body.warehouseId,
           });
           const currentQty = bal ? Number(bal.onHandQuantity) : 0;
@@ -653,8 +712,8 @@ inventoryRouter.post(
           const lineValue = Math.round(l.adjustmentQuantity * unitCost);
           totalValue += lineValue;
           lineData.push({
-            productId: l.productId,
-            variantId: l.variantId || null,
+            productId: stockable.product.id,
+            variantId: stockable.variant?.id ?? null,
             currentQuantity: currentQty,
             adjustmentQuantity: l.adjustmentQuantity,
             unitCostPaise: unitCost,

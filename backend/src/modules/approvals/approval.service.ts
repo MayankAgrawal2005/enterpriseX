@@ -166,6 +166,7 @@ export async function processApprovalDecision(
     actorRole: UserRole;
     actorApprovalLimitPaise: number | null;
     actorDepartmentIds: string[];
+    actorBranchIds: string[];
     decision: 'APPROVED' | 'REJECTED' | 'RETURNED';
     remarks?: string;
     requestId: string;
@@ -189,10 +190,16 @@ export async function processApprovalDecision(
   if (
     params.actorRole === UserRole.DEPARTMENT_MANAGER &&
     reqRecord.departmentId &&
-    params.actorDepartmentIds.length > 0 &&
     !params.actorDepartmentIds.includes(reqRecord.departmentId)
   ) {
     throw new AppError(403, ERROR_CODES.FORBIDDEN, 'You do not have approval scope for this department.');
+  }
+  if (
+    params.actorRole === UserRole.DEPARTMENT_MANAGER &&
+    reqRecord.branchId &&
+    !params.actorBranchIds.includes(reqRecord.branchId)
+  ) {
+    throw new AppError(403, ERROR_CODES.FORBIDDEN, 'You do not have approval scope for this branch.');
   }
 
   const currentStep = reqRecord.steps.find((s) => s.sequence === reqRecord.currentSequence);

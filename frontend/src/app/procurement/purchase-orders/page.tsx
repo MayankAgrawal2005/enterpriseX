@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -8,6 +8,7 @@ import { formatINR, PaginatedResult } from '@enterprisex/shared';
 import { AppShell } from '@/components/AppShell';
 import { StatusPill } from '@/components/StatusPill';
 import { apiFetch, ApiClientError, QUERY_KEYS } from '@/lib/api';
+import { SendPurchaseOrderEmailDialog } from '@/components/SendPurchaseOrderEmailDialog';
 
 interface POItem {
   id: string;
@@ -16,18 +17,22 @@ interface POItem {
   expectedDeliveryDate: string;
   grandTotalPaise: number;
   status: string;
+  emailDeliveryStatus: string;
   vendor: { name: string };
   warehouse: { name: string };
 }
 
 export default function PurchaseOrdersPage() {
   const qc = useQueryClient();
+  const [emailPo, setEmailPo] = useState<POItem | null>(null);
+  const [issuingId, setIssuingId] = useState<string | null>(null);
   const { data } = useQuery({
     queryKey: QUERY_KEYS.purchaseOrders,
     queryFn: () => apiFetch<PaginatedResult<POItem>>('/procurement/purchase-orders'),
   });
 
   async function issuePo(id: string) {
+    setIssuingId(id);
     try {
       await apiFetch(`/procurement/purchase-orders/${id}/issue`, { method: 'POST' });
       await qc.invalidateQueries({ queryKey: QUERY_KEYS.purchaseOrders });
@@ -35,6 +40,8 @@ export default function PurchaseOrdersPage() {
       toast.success('Purchase Order issued.');
     } catch (err) {
       toast.error(err instanceof ApiClientError ? err.message : 'Failed to issue PO.');
+    } finally {
+      setIssuingId(null);
     }
   }
 
@@ -70,14 +77,22 @@ export default function PurchaseOrdersPage() {
                     </Link>
                   </td>
                   <td className="p-3">{po.vendor.name}</td>
-                  <td className="p-3">{new Date(po.orderDate).toLocaleDateString()}</td>
+                  <td className="p-3">{new Date(po.orderDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</td>
                   <td className="p-3">{po.warehouse.name}</td>
                   <td className="p-3 font-medium">{formatINR(po.grandTotalPaise)}</td>
-                  <td className="p-3"><StatusPill status={po.status} /></td>
+                  <td className="p-3">
+                    <StatusPill status={po.status} />
+                    <div className="mt-1 text-[11px] text-[#64748B]">Email: {po.emailDeliveryStatus.replace(/_/g, ' ')}</div>
+                  </td>
                   <td className="p-3 space-x-2 text-xs">
                     {po.status === 'APPROVED' && (
-                      <button onClick={() => issuePo(po.id)} className="text-[#287D64] font-semibold hover:underline">
-                        Issue Purchase Order
+                      <button disabled={issuingId !== null} onClick={() => issuePo(po.id)} className="text-[#287D64] font-semibold hover:underline disabled:opacity-50">
+                        {issuingId === po.id ? 'Issuing Purchase Order...' : 'Issue Purchase Order'}
+                      </button>
+                    )}
+                    {po.status === 'ISSUED' && (
+                      <button onClick={() => setEmailPo(po)} className="text-[#24465F] font-semibold hover:underline">
+                        {po.emailDeliveryStatus === 'NOT_SENT' ? 'Send Email' : 'Resend Email'}
                       </button>
                     )}
                     <a
@@ -95,6 +110,13 @@ export default function PurchaseOrdersPage() {
           </table>
         </div>
       </div>
+      {emailPo && (
+        <SendPurchaseOrderEmailDialog
+          purchaseOrderId={emailPo.id}
+          purchaseOrderNumber={emailPo.poNumber}
+          onClose={() => setEmailPo(null)}
+        />
+      )}
     </AppShell>
   );
 }

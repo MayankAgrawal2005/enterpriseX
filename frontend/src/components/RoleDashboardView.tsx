@@ -65,6 +65,14 @@ interface DashboardData {
     grandTotalPaise: number;
     customer: { name: string };
   }>;
+  recentPurchaseRequisitions: Array<{
+    id: string;
+    requisitionNumber: string;
+    requestDate: string;
+    estimatedTotalPaise: number;
+    status: string;
+    priority: string;
+  }>;
   recentAudit: Array<{
     id: string;
     action: string;
@@ -102,6 +110,7 @@ export function RoleDashboardView({ forcedScope }: { forcedScope?: 'PROCUREMENT'
 
   const k = data.kpis;
   const effectiveView = forcedScope || data.role;
+  const isProcurementView = effectiveView === 'PROCUREMENT' || effectiveView === 'PROCUREMENT_OFFICER';
 
   const kpiCards = (() => {
     if (effectiveView === 'PROCUREMENT' || effectiveView === 'PROCUREMENT_OFFICER') {
@@ -110,6 +119,7 @@ export function RoleDashboardView({ forcedScope }: { forcedScope?: 'PROCUREMENT'
         { label: 'Monthly Purchase Value', value: formatINR(k.monthlyProcurementPaise), href: '/procurement/purchase-orders' },
         { label: 'Pending Approvals', value: k.pendingApprovals, href: '/approvals' },
         { label: 'Outstanding Payables', value: formatINR(k.outstandingPayablesPaise), href: '/finance/vendor-invoices' },
+        { label: 'Inventory Value', value: formatINR(k.totalInventoryValuePaise), href: '/inventory/stock' },
       ];
     }
     if (effectiveView === 'INVENTORY' || effectiveView === 'WAREHOUSE_OPERATOR') {
@@ -240,32 +250,64 @@ export function RoleDashboardView({ forcedScope }: { forcedScope?: 'PROCUREMENT'
           )}
         </div>
 
-        <div className="ex-card p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold">Recent Sales Orders</h3>
-            <Link href="/sales/orders" className="text-xs text-[#24465F] hover:underline">View all</Link>
-          </div>
-          {data.recentSalesOrders.length === 0 ? (
-            <p className="text-xs text-[#64748B] py-4">No sales orders created yet.</p>
-          ) : (
-            <div className="divide-y divide-[#E4E0D6]">
-              {data.recentSalesOrders.map((so) => (
-                <div key={so.id} className="py-2.5 flex items-center justify-between text-xs">
-                  <div>
-                    <Link href={`/sales/orders/${so.id}`} className="font-semibold text-[#24465F] hover:underline">
-                      {so.orderNumber}
-                    </Link>
-                    <div className="text-[#64748B]">{so.customer.name}</div>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="font-medium">{formatINR(so.grandTotalPaise)}</span>
-                    <StatusPill status={so.status} />
-                  </div>
-                </div>
-              ))}
+        {isProcurementView ? (
+          <div className="ex-card p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Recent Purchase Requisitions</h3>
+              <Link href="/procurement/requisitions" className="text-xs text-[#24465F] hover:underline">View all</Link>
             </div>
-          )}
-        </div>
+            {data.recentPurchaseRequisitions.length === 0 ? (
+              <p className="text-xs text-[#64748B] py-4">No purchase requisitions created yet.</p>
+            ) : (
+              <div className="divide-y divide-[#E4E0D6]">
+                {data.recentPurchaseRequisitions.map((requisition) => (
+                  <div key={requisition.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <Link href={`/procurement/requisitions?requisitionId=${requisition.id}`} className="font-semibold text-[#24465F] hover:underline">
+                        {requisition.requisitionNumber}
+                      </Link>
+                      <div className="text-[#64748B]">
+                        Requested {new Date(requisition.requestDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                        {' · '}Priority: {requisition.priority}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="font-medium">{formatINR(requisition.estimatedTotalPaise)}</span>
+                      <StatusPill status={requisition.status} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="ex-card p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Recent Sales Orders</h3>
+              <Link href="/sales/orders" className="text-xs text-[#24465F] hover:underline">View all</Link>
+            </div>
+            {data.recentSalesOrders.length === 0 ? (
+              <p className="text-xs text-[#64748B] py-4">No sales orders created yet.</p>
+            ) : (
+              <div className="divide-y divide-[#E4E0D6]">
+                {data.recentSalesOrders.map((so) => (
+                  <div key={so.id} className="py-2.5 flex items-center justify-between text-xs">
+                    <div>
+                      <Link href={`/sales/orders/${so.id}`} className="font-semibold text-[#24465F] hover:underline">
+                        {so.orderNumber}
+                      </Link>
+                      <div className="text-[#64748B]">{so.customer.name}</div>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="font-medium">{formatINR(so.grandTotalPaise)}</span>
+                      <StatusPill status={so.status} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

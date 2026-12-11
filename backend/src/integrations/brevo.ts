@@ -10,6 +10,9 @@ export interface SendEmailInput {
   subject: string;
   htmlContent: string;
   relatedRecordId?: string;
+  deliveryLogId?: string;
+  idempotencyKey?: string;
+  attachments?: Array<{ name: string; content: string }>;
 }
 
 export async function sendTransactionalEmail(input: SendEmailInput): Promise<{
@@ -17,25 +20,57 @@ export async function sendTransactionalEmail(input: SendEmailInput): Promise<{
   messageId?: string;
   error?: string;
 }> {
-  const log = await prisma.emailDeliveryLog.create({
-    data: {
-      organizationId: input.organizationId,
-      eventType: input.eventType,
-      recipient: input.recipient,
-      templateName: input.templateName,
-      relatedRecordId: input.relatedRecordId,
-      provider: 'brevo',
-      status: EmailDeliveryStatus.QUEUED,
-      attempts: 0,
-    },
-  });
+  const log = input.deliveryLogId
+    ? await prisma.emailDeliveryLog.findFirst({
+        where: { id: input.deliveryLogId, organizationId: input.organizationId },
+      })
+    : input.idempotencyKey
+      ? await prisma.emailDeliveryLog.upsert({
+          where: {
+            organizationId_idempotencyKey: {
+              organizationId: input.organizationId,
+              idempotencyKey: input.idempotencyKey,
+            },
+          },
+          create: {
+            organizationId: input.organizationId,
+            idempotencyKey: input.idempotencyKey,
+            eventType: input.eventType,
+            recipient: input.recipient,
+            templateName: input.templateName,
+            relatedRecordId: input.relatedRecordId,
+            provider: 'brevo',
+            status: EmailDeliveryStatus.QUEUED,
+            attempts: 0,
+          },
+          update: {},
+        })
+      : await prisma.emailDeliveryLog.create({
+        data: {
+          organizationId: input.organizationId,
+          eventType: input.eventType,
+          recipient: input.recipient,
+          templateName: input.templateName,
+          relatedRecordId: input.relatedRecordId,
+          provider: 'brevo',
+          status: EmailDeliveryStatus.QUEUED,
+          attempts: 0,
+        },
+      });
+  if (!log) throw new Error('Email delivery record was not found for this organization.');
+  if (log.status === EmailDeliveryStatus.ACCEPTED || log.status === EmailDeliveryStatus.DELIVERED) {
+    return { status: log.status, messageId: log.providerMessageId ?? undefined };
+  }
+  if (log.status === EmailDeliveryStatus.SENDING) {
+    return { status: log.status, error: 'Email delivery outcome is uncertain; verify before retrying.' };
+  }
 
   if (!env.BREVO_API_KEY) {
     await prisma.emailDeliveryLog.update({
       where: { id: log.id },
       data: {
         status: EmailDeliveryStatus.FAILED,
-        attempts: 1,
+        attempts: { increment: 1 },
         lastAttemptAt: new Date(),
         sanitizedError: 'BREVO_API_KEY is not configured.',
       },
@@ -46,7 +81,11 @@ export async function sendTransactionalEmail(input: SendEmailInput): Promise<{
   try {
     await prisma.emailDeliveryLog.update({
       where: { id: log.id },
-      data: { status: EmailDeliveryStatus.SENDING, attempts: 1, lastAttemptAt: new Date() },
+      data: {
+        status: EmailDeliveryStatus.SENDING,
+        attempts: { increment: 1 },
+        lastAttemptAt: new Date(),
+      },
     });
 
     const response = await fetch('https://api.brevo.com/v3/smtp/email', {
@@ -61,6 +100,9 @@ export async function sendTransactionalEmail(input: SendEmailInput): Promise<{
         to: [{ email: input.recipient }],
         subject: input.subject,
         htmlContent: input.htmlContent,
+        ...(input.attachments?.length
+          ? { attachment: input.attachments.map(({ name, content }) => ({ name, content })) }
+          : {}),
       }),
       signal: AbortSignal.timeout(10000),
     });
@@ -87,9 +129,9 @@ export async function sendTransactionalEmail(input: SendEmailInput): Promise<{
     const msg = err instanceof Error ? err.message : 'Email request failed';
     await prisma.emailDeliveryLog.update({
       where: { id: log.id },
-      data: { status: EmailDeliveryStatus.FAILED, sanitizedError: msg.slice(0, 200) },
+      data: { status: EmailDeliveryStatus.SENDING, sanitizedError: msg.slice(0, 200) },
     });
-    return { status: EmailDeliveryStatus.FAILED, error: 'Email provider is temporarily unavailable.' };
+    return { status: EmailDeliveryStatus.SENDING, error: 'Email delivery outcome is uncertain; verify before retrying.' };
   }
 }
 

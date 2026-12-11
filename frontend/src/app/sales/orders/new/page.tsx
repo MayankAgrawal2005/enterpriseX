@@ -1,18 +1,21 @@
 'use client';
 
-import React, { Suspense, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { PaginatedResult, rupeesToPaise } from '@enterprisex/shared';
 import { AppShell } from '@/components/AppShell';
 import { apiFetch, ApiClientError, QUERY_KEYS } from '@/lib/api';
+import { getStockableProductOptions } from '@/lib/stockable-products';
+import { StockableProductSelect } from '@/components/StockableProductSelect';
 
 function NewSalesOrderForm() {
   const router = useRouter();
   const qc = useQueryClient();
   const params = useSearchParams();
   const initialProductId = params.get('productId') || '';
+  const initialVariantId = params.get('variantId') || '';
 
   const { data: customers } = useQuery({
     queryKey: [...QUERY_KEYS.customers, 'active'],
@@ -38,8 +41,13 @@ function NewSalesOrderForm() {
           id: string;
           sku: string;
           name: string;
+          productType?: 'SIMPLE' | 'VARIABLE';
+          hasVariants?: boolean;
           sellingPricePaise: number;
-          variants?: Array<{ id: string; sku: string; variantName: string; sellingPricePaise: number }>;
+          availableStock: number;
+          unit?: { symbol: string; allowsFractionalQuantity: boolean };
+          taxRate?: { percentage: number };
+          variants?: Array<{ id: string; sku: string; variantName: string; attributeValues?: Record<string, string>; sellingPricePaise: number }>;
         }>
       >('/master/products?activeOnly=true&pageSize=50'),
   });
@@ -51,11 +59,30 @@ function NewSalesOrderForm() {
     departmentId: '',
     expectedDeliveryDate: new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10),
     productId: initialProductId,
-    variantId: '',
+    variantId: initialVariantId,
     orderedQuantity: '5',
-    unitPrice: '3000',
+    unitPrice: '',
   });
   const [submitting, setSubmitting] = useState(false);
+  const stockableOptions = getStockableProductOptions(products?.items ?? []);
+  const selectedOption = stockableOptions.find((option) => option.key === `${form.productId}:${form.variantId}`);
+  const selectedSellingPricePaise = selectedOption?.sellingPricePaise;
+  const { data: warehouseStock = [] } = useQuery({
+    queryKey: [...QUERY_KEYS.stock, form.warehouseId],
+    queryFn: () => apiFetch<Array<{ productId: string; variantId: string | null; availableQuantity: number }>>(`/inventory/on-hand?warehouseId=${encodeURIComponent(form.warehouseId)}`),
+    enabled: Boolean(form.warehouseId),
+  });
+  const selectedAvailability = selectedOption
+    ? warehouseStock.find((balance) => balance.productId === selectedOption.productId && balance.variantId === selectedOption.variantId)?.availableQuantity ?? 0
+    : undefined;
+
+  useEffect(() => {
+    if (selectedSellingPricePaise === undefined || form.unitPrice) return;
+    setForm((current) => ({
+      ...current,
+      unitPrice: (selectedSellingPricePaise / 100).toFixed(2),
+    }));
+  }, [selectedSellingPricePaise, form.unitPrice]);
 
   async function submit(submitForApproval: boolean) {
     setSubmitting(true);
@@ -105,39 +132,31 @@ function NewSalesOrderForm() {
         <input type="date" value={form.expectedDeliveryDate} onChange={(e) => setForm({ ...form, expectedDeliveryDate: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
       </div>
       <div className="border-t border-[#E4E0D6] pt-4 grid sm:grid-cols-4 gap-3">
-        <select value={form.productId} onChange={(e) => {
-          const p = products?.items.find((x) => x.id === e.target.value);
-          setForm({ ...form, productId: e.target.value, variantId: '', unitPrice: p ? String(p.sellingPricePaise / 100) : form.unitPrice });
-        }} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
-          <option value="">Select Product</option>
-          {(products?.items ?? []).map((p) => <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>)}
-        </select>
-        {(() => {
-          const selectedProd = products?.items.find((x) => x.id === form.productId);
-          if (!selectedProd?.variants?.length) return null;
-          return (
-            <select
-              value={form.variantId}
-              onChange={(e) => {
-                const v = selectedProd.variants?.find((x) => x.id === e.target.value);
-                setForm({
-                  ...form,
-                  variantId: e.target.value,
-                  unitPrice: v ? String(v.sellingPricePaise / 100) : form.unitPrice,
-                });
-              }}
-              className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm"
-              required
-            >
-              <option value="">Select Variant</option>
-              {selectedProd.variants.map((v) => (
-                <option key={v.id} value={v.id}>{v.sku} — {v.variantName}</option>
-              ))}
-            </select>
-          );
-        })()}
-        <input type="number" placeholder="Quantity" value={form.orderedQuantity} onChange={(e) => setForm({ ...form, orderedQuantity: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
-        <input type="number" placeholder="Unit Selling Price (INR)" value={form.unitPrice} onChange={(e) => setForm({ ...form, unitPrice: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
+        <StockableProductSelect
+          label="Product / SKU / Variant"
+          options={stockableOptions}
+          value={form.productId ? `${form.productId}:${form.variantId}` : ''}
+          priceMode="selling"
+          showAvailability={false}
+          className="sm:col-span-2"
+          onChange={(selection) => {
+            const option = stockableOptions.find((item) => item.key === selection);
+            setForm({
+              ...form,
+              productId: option?.productId ?? '',
+              variantId: option?.variantId ?? '',
+              unitPrice: option?.sellingPricePaise !== undefined ? (option.sellingPricePaise / 100).toFixed(2) : '',
+            });
+          }}
+        />
+        <label className="text-xs font-medium">Quantity
+          <input type="number" min="0.0001" step={selectedOption?.allowsFractionalQuantity ? '0.0001' : '1'} value={form.orderedQuantity} onChange={(e) => setForm({ ...form, orderedQuantity: e.target.value })} className="mt-1 px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm w-full" required />
+        </label>
+        <label className="text-xs font-medium">Unit Selling Price (INR)
+          <input type="number" min="0" step="0.01" value={form.unitPrice} onChange={(e) => setForm({ ...form, unitPrice: e.target.value })} className="mt-1 px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm w-full" required />
+          {selectedOption && <span className="text-[11px] text-[#64748B]">Tax: {selectedOption.taxRatePercent}%</span>}
+          {selectedOption && form.warehouseId && <span className="text-[11px] text-[#64748B]">Available at selected warehouse: {selectedAvailability} {selectedOption.unitSymbol}</span>}
+        </label>
       </div>
       <div className="flex gap-3">
         <button disabled={submitting} onClick={() => submit(false)} className="px-4 py-2 text-sm rounded-lg border border-[#E4E0D6]">Save Draft</button>

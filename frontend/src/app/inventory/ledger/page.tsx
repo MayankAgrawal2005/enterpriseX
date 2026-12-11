@@ -18,6 +18,7 @@ interface MovementItem {
   movementValuePaise: number;
   runningBalance: string;
   product: { sku: string; name: string };
+  variant: { sku: string; variantName: string } | null;
   warehouse: { name: string };
 }
 
@@ -58,7 +59,7 @@ export default function StockLedgerPage() {
                 <tr key={m.id}>
                   <td className="p-3 font-medium">{m.movementNumber}</td>
                   <td className="p-3">{new Date(m.createdAt).toLocaleString()}</td>
-                  <td className="p-3">{m.product.sku} — {m.product.name}</td>
+                  <td className="p-3">{m.variant?.sku ?? m.product.sku} — {m.product.name}{m.variant ? ` (${m.variant.variantName})` : ''}</td>
                   <td className="p-3">{m.warehouse.name}</td>
                   <td className="p-3">{m.movementType}</td>
                   <td className="p-3">{m.referenceNumber}</td>

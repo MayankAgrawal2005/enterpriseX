@@ -103,7 +103,7 @@ aiRouter.post('/chat', aiRateLimiter, async (req, res, next) => {
     const [lowStock, pendingPOs, overdueInvoices, pendingApprovals] = await Promise.all([
       prisma.inventoryBalance.findMany({
         where: { organizationId: orgId },
-        include: { product: true, warehouse: true },
+        include: { product: true, variant: true, warehouse: true },
       }),
       prisma.purchaseOrder.findMany({
         where: { organizationId: orgId, status: { in: ['ISSUED', 'PARTIALLY_RECEIVED'] } },
@@ -122,7 +122,7 @@ aiRouter.post('/chat', aiRateLimiter, async (req, res, next) => {
     ]);
 
     const lowStockItems = lowStock.filter(
-      (b) => Number(b.onHandQuantity) - Number(b.reservedQuantity) <= Number(b.product.reorderLevel)
+      (b) => Number(b.onHandQuantity) - Number(b.reservedQuantity) <= Number(b.variant?.reorderLevel ?? b.product.reorderLevel)
     );
 
     const citations: string[] = [];
@@ -137,9 +137,12 @@ aiRouter.post('/chat', aiRateLimiter, async (req, res, next) => {
           `Found ${lowStockItems.length} low-stock item(s):\n` +
           lowStockItems
             .map((b) => {
-              citations.push(`${b.product.sku} (${b.warehouse.code})`);
+              const sku = b.variant?.sku ?? b.product.sku;
+              const productName = b.variant ? `${b.product.name} (${b.variant.variantName})` : b.product.name;
+              const reorderLevel = b.variant?.reorderLevel ?? b.product.reorderLevel;
+              citations.push(`${sku} (${b.warehouse.code})`);
               const avail = Number(b.onHandQuantity) - Number(b.reservedQuantity);
-              return `• ${b.product.name} (${b.product.sku}) in ${b.warehouse.name}: Available ${avail}, Reorder Level ${Number(b.product.reorderLevel)}`;
+              return `• ${productName} (${sku}) in ${b.warehouse.name}: Available ${avail}, Reorder Level ${Number(reorderLevel)}`;
             })
             .join('\n');
       }

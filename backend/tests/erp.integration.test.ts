@@ -254,6 +254,31 @@ describeDb('EnterpriseX Full-Stack DB Integration Tests (Isolated Test DB)', () 
     });
     expect(Number(balAfterGrn.onHandQuantity)).toBe(20);
 
+    const purchaseReturn = await request(app)
+      .post('/api/v1/procurement/purchase-returns')
+      .set('Cookie', cookies['procurement@enterprisex.com'])
+      .send({
+        vendorId: vendor.id,
+        purchaseOrderId: poId,
+        goodsReceiptId: grnId,
+        warehouseId: wh.id,
+        reason: 'Return excess quantity',
+        lines: [{ productId: chair.id, returnQuantity: 6, unitCostPaise: 200000 }],
+      });
+    expect(purchaseReturn.status).toBe(201);
+    const excessPurchaseReturn = await request(app)
+      .post('/api/v1/procurement/purchase-returns')
+      .set('Cookie', cookies['procurement@enterprisex.com'])
+      .send({
+        vendorId: vendor.id,
+        purchaseOrderId: poId,
+        goodsReceiptId: grnId,
+        warehouseId: wh.id,
+        reason: 'Return beyond accepted quantity',
+        lines: [{ productId: chair.id, returnQuantity: 5, unitCostPaise: 200000 }],
+      });
+    expect(excessPurchaseReturn.status).toBe(422);
+
     // Step F: Vendor Invoice + 3-Way Match + Post
     const vinRes = await request(app)
       .post('/api/v1/finance/vendor-invoices')
@@ -386,6 +411,31 @@ describeDb('EnterpriseX Full-Stack DB Integration Tests (Isolated Test DB)', () 
     expect(sinRes.status).toBe(201);
     expect(sinRes.body.data.grandTotalPaise).toBe(1770000);
     const sinId = sinRes.body.data.id;
+
+    const salesReturn = await request(app)
+      .post('/api/v1/sales/returns')
+      .set('Cookie', cookies['sales@enterprisex.com'])
+      .send({
+        customerId: customer.id,
+        salesOrderId: soId,
+        shipmentId: shpId,
+        warehouseId: wh.id,
+        reason: 'Customer return',
+        lines: [{ productId: chair.id, salesOrderLineId: soLineId, returnQuantity: 3, unitPricePaise: 300000 }],
+      });
+    expect(salesReturn.status).toBe(201);
+    const excessSalesReturn = await request(app)
+      .post('/api/v1/sales/returns')
+      .set('Cookie', cookies['sales@enterprisex.com'])
+      .send({
+        customerId: customer.id,
+        salesOrderId: soId,
+        shipmentId: shpId,
+        warehouseId: wh.id,
+        reason: 'Return beyond dispatched quantity',
+        lines: [{ productId: chair.id, salesOrderLineId: soLineId, returnQuantity: 3, unitPricePaise: 300000 }],
+      });
+    expect(excessSalesReturn.status).toBe(422);
 
     // Step E: Customer Payment
     const cPayRes = await request(app)

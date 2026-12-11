@@ -30,3 +30,28 @@ This file records the consolidated bug fixes, functional completions, and verifi
 
 - **Database safety:** All destructive resets and automated tests ran strictly against isolated Docker PostgreSQL `localhost:5433/enterprisex_test`. Cloud Supabase (`EX-DEMO` and `Style Shirts` `ORG-0002`) was never reset or mutated.
 - **Section 39 Acceptance Workflow (`backend/tests/acceptance-workflow.test.ts`):** Verifies fresh company registration/approval -> Branch/Warehouse/5 Departments -> 5 Staff with multi-dept Manager scope -> Variable Product (`SHIRT-BASE-M-WHI`) -> Inactive rule block (`422`) -> Rule activation -> Control account rejection (`403`) -> Opening Capital Journal (`₹2,00,000`) -> Budget (`₹1,00,000`) -> PR & PO (`100 PCS @ ₹400 + 5% GST = ₹42,000`) -> Fractional `PCS` GRN rejection (`422`) -> Valid GRN -> 3-Way Match (`PRICE_MISMATCH` vs `MATCHED`) -> Overpayment rejection (`422`) -> Vendor Payment (`₹42,000`) -> SO (`30 PCS @ ₹800 + 5% GST = ₹25,200`) -> Dispatch (`COGS ₹12,000`) -> Sales Invoice & Customer Payment (`₹25,200`) -> Final Bank `₹1,83,200`, Inventory `70 PCS / ₹28,000`, Revenue `₹24,000`, COGS `₹12,000`, Gross Profit `₹12,000`, balanced Trial Balance & Balance Sheet, and closed-period posting rejection (`400`).
+
+## EX-053–EX-070 Implementation Status
+
+| Issue IDs | Area | Implementation | Status |
+| :--- | :--- | :--- | :--- |
+| `EX-053` | Product editing & images | Full product/variant editing, safe identity protections, private product image upload/validation and image references | Implemented; manual Supabase upload/replace verification pending |
+| `EX-054` | Sidebar organization | Role-based grouped navigation, active state, responsive/collapsible layout, search and logout placement | Implemented; manual role-by-role UI verification pending |
+| `EX-055` | Approval details | Transaction detail view and action flow with backend authorization and approval history | Implemented; database-backed approval workflow verification pending |
+| `EX-056` | Procurement dashboard | Procurement-focused requisition and purchase-order summaries | Implemented; database-backed metric verification pending |
+| `EX-057`–`EX-060` | Purchase requisitions | Multiple stockable lines, cancellation, live estimates, labels and server-side validation | Implemented; database-backed and manual form verification pending |
+| `EX-061` | Variant selection | Shared stockable SKU selector and variant identity persistence across procurement, sales, returns and inventory | Implemented; database-backed regression verification pending |
+| `EX-062`–`EX-063` | Async loading states | Action-specific pending states and mutation feedback in the updated workflows | Implemented; manual application-wide interaction audit pending |
+| `EX-064`–`EX-069` | Purchase orders | Multiple lines, totals/tax, terms/reference, cancel action, linked requisition visibility and variant preservation | Implemented; database-backed workflow verification pending |
+| `EX-070` | PO email | Confirmed send/resend flow with queued outbox delivery, idempotency metadata and delivery history | Implemented; provider delivery was not tested and no vendor email was sent |
+
+### Current Verification (EX-053–EX-070)
+
+- `npm run typecheck` — passed.
+- `npm run build` — passed for shared, backend and frontend.
+- Backend unit tests — passed (10 tests, including outbox retry/claim and ambiguous email outcome coverage).
+- `npm run test:frontend` — passed (3 tests).
+- `npm run prisma:generate --workspace=backend` and Prisma schema validation — passed.
+- `npm audit` — passed (0 vulnerabilities).
+- Isolated PostgreSQL integration tests could not execute: `npm test --workspace=backend -- tests/erp.integration.test.ts` failed during seed setup because the isolated test database at `localhost:5433` was unavailable (six tests skipped). New cumulative-return regression cases are included in `backend/tests/erp.integration.test.ts` but remain unverified until that DB is available.
+- Manual testing, the demonstration video, real provider email delivery, production migration and deployment remain pending. No production database was reset, seeded or modified.

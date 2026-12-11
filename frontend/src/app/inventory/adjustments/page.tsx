@@ -7,6 +7,8 @@ import { PaginatedResult } from '@enterprisex/shared';
 import { AppShell } from '@/components/AppShell';
 import { StatusPill } from '@/components/StatusPill';
 import { apiFetch, ApiClientError, QUERY_KEYS } from '@/lib/api';
+import { getStockableProductOptions } from '@/lib/stockable-products';
+import { StockableProductSelect } from '@/components/StockableProductSelect';
 
 export default function StockAdjustmentsPage() {
   const qc = useQueryClient();
@@ -20,15 +22,34 @@ export default function StockAdjustmentsPage() {
   });
   const { data: products } = useQuery({
     queryKey: [...QUERY_KEYS.products, 'active'],
-    queryFn: () => apiFetch<PaginatedResult<{ id: string; sku: string; name: string }>>('/master/products?activeOnly=true&pageSize=50'),
+    queryFn: () => apiFetch<PaginatedResult<{
+      id: string; sku: string; name: string; productType?: 'SIMPLE' | 'VARIABLE'; hasVariants?: boolean;
+      unit?: { symbol: string; allowsFractionalQuantity: boolean }; availableStock: number;
+      variants?: Array<{ id: string; sku: string; variantName: string; attributeValues?: Record<string, string>; status: string; availableStock: number }>;
+    }>>('/master/products?activeOnly=true&pageSize=50'),
   });
+  const stockableOptions = getStockableProductOptions(products?.items ?? []);
 
   const [showAdd, setShowAdd] = useState(false);
-  const [form, setForm] = useState({ warehouseId: '', adjustmentType: 'DECREASE', reason: 'Damaged', detailedReason: 'Damaged during handling', productId: '', adjustmentQuantity: '2' });
+  const [form, setForm] = useState({ warehouseId: '', adjustmentType: 'DECREASE', reason: 'Damaged', detailedReason: 'Damaged during handling', selection: '', adjustmentQuantity: '2' });
+  const { data: warehouseStock = [] } = useQuery({
+    queryKey: [...QUERY_KEYS.stock, form.warehouseId],
+    queryFn: () => apiFetch<Array<{ productId: string; variantId: string | null; availableQuantity: number }>>(`/inventory/on-hand?warehouseId=${encodeURIComponent(form.warehouseId)}`),
+    enabled: Boolean(form.warehouseId),
+  });
+  const selectedOption = stockableOptions.find((option) => option.key === form.selection);
+  const selectedAvailability = selectedOption
+    ? warehouseStock.find((balance) => balance.productId === selectedOption.productId && balance.variantId === selectedOption.variantId)?.availableQuantity ?? 0
+    : undefined;
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
     try {
+      const option = stockableOptions.find((item) => item.key === form.selection);
+      if (!option) {
+        toast.error('Select a stockable product or variant.');
+        return;
+      }
       await apiFetch('/inventory/adjustments', {
         method: 'POST',
         body: JSON.stringify({
@@ -37,7 +58,7 @@ export default function StockAdjustmentsPage() {
           reason: form.reason,
           detailedReason: form.detailedReason,
           submitForApproval: true,
-          lines: [{ productId: form.productId, adjustmentQuantity: Number(form.adjustmentQuantity) }],
+          lines: [{ productId: option.productId, variantId: option.variantId, adjustmentQuantity: Number(form.adjustmentQuantity) }],
         }),
       });
       await qc.invalidateQueries({ queryKey: QUERY_KEYS.adjustments });
@@ -78,11 +99,18 @@ export default function StockAdjustmentsPage() {
               <option value="DECREASE">Decrease</option>
               <option value="INCREASE">Increase</option>
             </select>
-            <select value={form.productId} onChange={(e) => setForm({ ...form, productId: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
-              <option value="">Select Product</option>
-              {(products?.items ?? []).map((p) => <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>)}
-            </select>
-            <input type="number" placeholder="Quantity" value={form.adjustmentQuantity} onChange={(e) => setForm({ ...form, adjustmentQuantity: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
+            <StockableProductSelect
+              label="Product / SKU / Variant"
+              options={stockableOptions}
+              value={form.selection}
+              className="text-xs font-medium"
+              showAvailability={false}
+              onChange={(selection) => setForm({ ...form, selection })}
+            />
+            <label className="text-xs font-medium">Quantity
+            <input type="number" min="0.0001" step={stockableOptions.find((item) => item.key === form.selection)?.allowsFractionalQuantity ? '0.0001' : '1'} value={form.adjustmentQuantity} onChange={(e) => setForm({ ...form, adjustmentQuantity: e.target.value })} className="mt-1 px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
+            {selectedOption && form.warehouseId && <span className="text-[11px] text-[#64748B]">Available in warehouse: {selectedAvailability} {selectedOption.unitSymbol}</span>}
+            </label>
             <input placeholder="Reason (e.g. Damaged)" value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
             <input placeholder="Detailed Reason" value={form.detailedReason} onChange={(e) => setForm({ ...form, detailedReason: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
             <button type="submit" className="ex-btn-emerald px-4 py-2 text-sm font-medium w-fit">Submit for Approval</button>

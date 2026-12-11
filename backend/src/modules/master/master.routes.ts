@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { CustomerType, PaymentTerms, ProductType, RecordStatus, UserRole } from '@prisma/client';
 import { DOC_PREFIXES, ERROR_CODES } from '@enterprisex/shared';
 import { prisma } from '../../config/prisma';
+import { env } from '../../config/env';
 import { authenticate, requireRoles } from '../../middleware/auth';
 import { AppError, sendPaginated, sendSuccess } from '../../utils/errors';
 import { nextDocumentNumber } from '../../utils/sequence';
@@ -12,6 +13,9 @@ import { assertPlanLimit } from '../../utils/planLimits';
 
 export const masterRouter = Router();
 masterRouter.use(authenticate);
+
+const normalizeAttributeValues = (values: Record<string, string>) =>
+  JSON.stringify(Object.entries(values).sort(([a], [b]) => a.localeCompare(b)));
 
 // ============================================================================
 // VENDORS
@@ -481,10 +485,14 @@ masterRouter.get('/products', async (req, res, next) => {
         category: p.category,
         unit: p.unit,
         taxRate: { ...p.taxRate, percentage: Number(p.taxRate.percentage) },
+        description: p.description,
+        hsnCode: p.hsnCode,
+        imageDocumentId: p.imageDocumentId,
         purchasePricePaise: hideCost ? undefined : p.purchasePricePaise,
         sellingPricePaise: p.sellingPricePaise,
         currency: p.currency,
         reorderLevel: Number(p.reorderLevel),
+        trackInventory: p.trackInventory,
         availableStock: totalOnHand - totalReserved,
         onHandStock: totalOnHand,
         status: p.status,
@@ -501,6 +509,7 @@ masterRouter.get('/products', async (req, res, next) => {
             sellingPricePaise: v.sellingPricePaise,
             reorderLevel: Number(v.reorderLevel),
             barcode: v.barcode,
+            imageDocumentId: v.imageDocumentId,
             status: v.status,
             onHandStock: vOnHand,
             availableStock: vOnHand - vReserved,
@@ -541,6 +550,16 @@ masterRouter.get('/products/:id', async (req, res, next) => {
       },
     });
     if (!product) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Product not found.');
+    if (req.auth!.role === UserRole.SALES_USER) {
+      return sendSuccess(res, {
+        ...product,
+        purchasePricePaise: undefined,
+        variants: product.variants.map((variant) => ({
+          ...variant,
+          purchasePricePaise: undefined,
+        })),
+      });
+    }
     return sendSuccess(res, product);
   } catch (err) {
     next(err);
@@ -581,11 +600,12 @@ masterRouter.post(
             z.object({
               sku: z.string().min(2),
               variantName: z.string().min(1),
-              attributeValues: z.record(z.string()),
+              attributeValues: z.record(z.string(), z.string()),
               purchasePricePaise: z.number().int().nonnegative(),
               sellingPricePaise: z.number().int().nonnegative(),
               reorderLevel: z.number().nonnegative().default(0),
               barcode: z.string().optional().nullable(),
+              imageDocumentId: z.string().uuid().optional().nullable(),
             })
           )
           .optional()
@@ -615,19 +635,38 @@ masterRouter.post(
         }
         const skuSet = new Set<string>();
         const comboSet = new Set<string>();
+        const attributeNames = body.attributes.map((attribute) => attribute.name.trim());
+        const normalizedAttributeNames = attributeNames.map((name) => name.toLowerCase());
+        if (attributeNames.some((name) => !name) || new Set(normalizedAttributeNames).size !== attributeNames.length) {
+          throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Product attribute names must be non-empty and unique.');
+        }
+        for (const attribute of body.attributes) {
+          const normalizedValues = attribute.values.map((value) => value.trim().toLowerCase());
+          if (normalizedValues.some((value) => !value) || new Set(normalizedValues).size !== normalizedValues.length) {
+            throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Product attribute values must be non-empty and unique.');
+          }
+        }
         for (const v of body.variants) {
           const vSku = v.sku.trim().toUpperCase();
+          if (vSku.length < 2 || vSku === sku) {
+            throw new AppError(409, ERROR_CODES.DUPLICATE_SKU, 'Variant SKU must be unique and different from the product SKU.');
+          }
           if (skuSet.has(vSku)) {
             throw new AppError(409, ERROR_CODES.DUPLICATE_SKU, `Duplicate variant SKU ${vSku} in request.`);
           }
           skuSet.add(vSku);
-          const comboKey = JSON.stringify(
-            Object.entries(v.attributeValues).sort(([a], [b]) => a.localeCompare(b))
-          );
+          const comboKey = normalizeAttributeValues(v.attributeValues);
           if (comboSet.has(comboKey)) {
             throw new AppError(409, ERROR_CODES.CONFLICT, 'Duplicate attribute combination in variants.');
           }
           comboSet.add(comboKey);
+          if (Object.keys(v.attributeValues).length !== body.attributes.length ||
+            Object.entries(v.attributeValues).some(([name, value]) => {
+              const attribute = body.attributes.find((candidate) => candidate.name.trim() === name);
+              return !attribute || !attribute.values.some((candidate) => candidate.trim() === value);
+            })) {
+            throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Each variant must use a valid value for every product attribute.');
+          }
         }
         const existingVariants = await prisma.productVariant.findMany({
           where: { organizationId: orgId, sku: { in: Array.from(skuSet) } },
@@ -639,6 +678,31 @@ masterRouter.post(
             ERROR_CODES.DUPLICATE_SKU,
             `Variant SKU ${existingVariants[0].sku} already exists.`
           );
+        }
+        const duplicateProductSku = await prisma.product.findFirst({
+          where: { organizationId: orgId, sku: { in: Array.from(skuSet) } },
+          select: { sku: true },
+        });
+        if (duplicateProductSku) {
+          throw new AppError(409, ERROR_CODES.DUPLICATE_SKU, `SKU ${duplicateProductSku.sku} already exists.`);
+        }
+      }
+      const documentIds = Array.from(new Set([
+        ...(body.imageDocumentId ? [body.imageDocumentId] : []),
+        ...body.variants.flatMap((variant) => variant.imageDocumentId ? [variant.imageDocumentId] : []),
+      ]));
+      if (documentIds.length > 0) {
+        const validDocuments = await prisma.document.findMany({
+          where: {
+            id: { in: documentIds },
+            organizationId: orgId,
+            bucketName: env.SUPABASE_PRODUCT_BUCKET,
+            deletedAt: null,
+          },
+          select: { id: true },
+        });
+        if (validDocuments.length !== documentIds.length) {
+          throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'One or more product images are invalid.');
         }
       }
 
@@ -690,6 +754,7 @@ masterRouter.post(
                 sellingPricePaise: v.sellingPricePaise,
                 reorderLevel: v.reorderLevel,
                 barcode: v.barcode || null,
+                imageDocumentId: v.imageDocumentId || null,
                 status: RecordStatus.ACTIVE,
               },
             });
@@ -717,11 +782,12 @@ masterRouter.post(
       const schema = z.object({
         sku: z.string().min(2),
         variantName: z.string().min(1),
-        attributeValues: z.record(z.string()),
+        attributeValues: z.record(z.string(), z.string()),
         purchasePricePaise: z.number().int().nonnegative(),
         sellingPricePaise: z.number().int().nonnegative(),
         reorderLevel: z.number().nonnegative().default(0),
         barcode: z.string().optional().nullable(),
+        imageDocumentId: z.string().uuid().optional().nullable(),
       });
       const body = schema.parse(req.body);
       const orgId = req.auth!.organizationId;
@@ -729,34 +795,55 @@ masterRouter.post(
         where: { id: String(req.params.id), organizationId: orgId },
       });
       if (!product) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Product not found.');
+      if (product.productType !== ProductType.VARIABLE || !product.hasVariants) {
+        throw new AppError(409, ERROR_CODES.CONFLICT, 'Variants can only be added to variable products.');
+      }
 
       const vSku = body.sku.trim().toUpperCase();
       const dup = await prisma.productVariant.findUnique({
         where: { organizationId_sku: { organizationId: orgId, sku: vSku } },
       });
       if (dup) throw new AppError(409, ERROR_CODES.DUPLICATE_SKU, 'Variant SKU already exists.');
-
-      const created = await prisma.$transaction(async (tx) => {
-        if (!product.hasVariants || product.productType !== ProductType.VARIABLE) {
-          await tx.product.update({
-            where: { id: product.id },
-            data: { productType: ProductType.VARIABLE, hasVariants: true },
-          });
-        }
-        return tx.productVariant.create({
-          data: {
+      const baseProductSku = await prisma.product.findFirst({
+        where: { organizationId: orgId, sku: vSku },
+        select: { id: true },
+      });
+      if (baseProductSku) throw new AppError(409, ERROR_CODES.DUPLICATE_SKU, 'Variant SKU already exists.');
+      if (body.imageDocumentId) {
+        const image = await prisma.document.findFirst({
+          where: {
+            id: body.imageDocumentId,
             organizationId: orgId,
-            productId: product.id,
-            sku: vSku,
-            variantName: body.variantName.trim(),
-            attributeValuesJson: body.attributeValues,
-            purchasePricePaise: body.purchasePricePaise,
-            sellingPricePaise: body.sellingPricePaise,
-            reorderLevel: body.reorderLevel,
-            barcode: body.barcode || null,
-            status: RecordStatus.ACTIVE,
+            bucketName: env.SUPABASE_PRODUCT_BUCKET,
+            deletedAt: null,
           },
         });
+        if (!image) throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Product image is invalid.');
+      }
+      const existingVariants = await prisma.productVariant.findMany({
+        where: { organizationId: orgId, productId: product.id },
+        select: { attributeValuesJson: true },
+      });
+      const combination = JSON.stringify(Object.entries(body.attributeValues).sort(([a], [b]) => a.localeCompare(b)));
+      if (existingVariants.some((variant) =>
+        JSON.stringify(Object.entries(variant.attributeValuesJson as Record<string, string>).sort(([a], [b]) => a.localeCompare(b))) === combination
+      )) {
+        throw new AppError(409, ERROR_CODES.CONFLICT, 'This variant attribute combination already exists.');
+      }
+      const created = await prisma.productVariant.create({
+        data: {
+          organizationId: orgId,
+          productId: product.id,
+          sku: vSku,
+          variantName: body.variantName.trim(),
+          attributeValuesJson: body.attributeValues,
+          purchasePricePaise: body.purchasePricePaise,
+          sellingPricePaise: body.sellingPricePaise,
+          reorderLevel: body.reorderLevel,
+          barcode: body.barcode || null,
+          imageDocumentId: body.imageDocumentId || null,
+          status: RecordStatus.ACTIVE,
+        },
       });
       return sendSuccess(res, created, 'Product variant added.', 201);
     } catch (err) {
@@ -771,23 +858,93 @@ masterRouter.patch(
   async (req, res, next) => {
     try {
       const schema = z.object({
+        sku: z.string().min(2).optional(),
         variantName: z.string().min(1).optional(),
+        attributeValues: z.record(z.string(), z.string()).optional(),
         purchasePricePaise: z.number().int().nonnegative().optional(),
         sellingPricePaise: z.number().int().nonnegative().optional(),
         reorderLevel: z.number().nonnegative().optional(),
         barcode: z.string().optional().nullable(),
+        imageDocumentId: z.string().uuid().optional().nullable(),
         status: z.nativeEnum(RecordStatus).optional(),
       });
       const body = schema.parse(req.body);
-      const updated = await prisma.productVariant.updateMany({
-        where: {
-          id: String(req.params.variantId),
-          productId: String(req.params.id),
-          organizationId: req.auth!.organizationId,
-        },
-        data: body,
+      const orgId = req.auth!.organizationId;
+      const variant = await prisma.productVariant.findFirst({
+        where: { id: String(req.params.variantId), productId: String(req.params.id), organizationId: orgId },
       });
-      if (updated.count === 0) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Product variant not found.');
+      if (!variant) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Product variant not found.');
+
+      const identityChanged = (body.sku && body.sku.trim().toUpperCase() !== variant.sku) ||
+        (body.variantName && body.variantName.trim() !== variant.variantName) ||
+        (body.attributeValues && JSON.stringify(body.attributeValues) !== JSON.stringify(variant.attributeValuesJson));
+      if (identityChanged) {
+        const [
+          balances,
+          movements,
+          requisitionLines,
+          purchaseOrderLines,
+          salesOrderLines,
+          receiptLines,
+          quotationLines,
+          salesInvoiceLines,
+          purchaseReturnLines,
+          salesReturnLines,
+        ] = await Promise.all([
+          prisma.inventoryBalance.count({ where: { organizationId: orgId, variantId: variant.id } }),
+          prisma.stockMovement.count({ where: { organizationId: orgId, variantId: variant.id } }),
+          prisma.purchaseRequisitionLine.count({ where: { variantId: variant.id } }),
+          prisma.purchaseOrderLine.count({ where: { variantId: variant.id } }),
+          prisma.salesOrderLine.count({ where: { variantId: variant.id } }),
+          prisma.goodsReceiptLine.count({ where: { variantId: variant.id } }),
+          prisma.quotationLine.count({ where: { variantId: variant.id } }),
+          prisma.salesInvoiceLine.count({ where: { variantId: variant.id } }),
+          prisma.purchaseReturnLine.count({ where: { variantId: variant.id } }),
+          prisma.salesReturnLine.count({ where: { variantId: variant.id } }),
+        ]);
+        if (
+          balances + movements + requisitionLines + purchaseOrderLines + salesOrderLines +
+          receiptLines + quotationLines + salesInvoiceLines + purchaseReturnLines + salesReturnLines > 0
+        ) {
+          throw new AppError(409, ERROR_CODES.CONFLICT, 'Variant SKU and attributes cannot change after inventory or transaction history exists.');
+        }
+      }
+
+      const sku = body.sku?.trim().toUpperCase();
+      if (sku && sku !== variant.sku) {
+        const [duplicateVariant, duplicateProduct] = await Promise.all([
+          prisma.productVariant.findFirst({ where: { organizationId: orgId, sku, id: { not: variant.id } } }),
+          prisma.product.findFirst({ where: { organizationId: orgId, sku } }),
+        ]);
+        if (duplicateVariant || duplicateProduct) {
+          throw new AppError(409, ERROR_CODES.DUPLICATE_SKU, 'Variant SKU already exists.');
+        }
+      }
+      if (body.imageDocumentId) {
+        const image = await prisma.document.findFirst({
+          where: {
+            id: body.imageDocumentId,
+            organizationId: orgId,
+            bucketName: env.SUPABASE_PRODUCT_BUCKET,
+            deletedAt: null,
+          },
+        });
+        if (!image) throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Product image is invalid.');
+      }
+      await prisma.productVariant.update({
+        where: { id: variant.id },
+        data: {
+          ...(sku !== undefined ? { sku } : {}),
+          ...(body.variantName !== undefined ? { variantName: body.variantName.trim() } : {}),
+          ...(body.attributeValues !== undefined ? { attributeValuesJson: body.attributeValues } : {}),
+          ...(body.purchasePricePaise !== undefined ? { purchasePricePaise: body.purchasePricePaise } : {}),
+          ...(body.sellingPricePaise !== undefined ? { sellingPricePaise: body.sellingPricePaise } : {}),
+          ...(body.reorderLevel !== undefined ? { reorderLevel: body.reorderLevel } : {}),
+          ...(body.barcode !== undefined ? { barcode: body.barcode } : {}),
+          ...(body.imageDocumentId !== undefined ? { imageDocumentId: body.imageDocumentId } : {}),
+          ...(body.status !== undefined ? { status: body.status } : {}),
+        },
+      });
       return sendSuccess(res, { id: String(req.params.variantId) }, 'Product variant updated.');
     } catch (err) {
       next(err);
@@ -802,13 +959,20 @@ masterRouter.delete(
     try {
       const orgId = req.auth!.organizationId;
       const variantId = String(req.params.variantId);
-      const [balCount, movCount, poCount, soCount] = await Promise.all([
+      const [balCount, movCount, prCount, poCount, soCount, receiptCount, quoteCount, invoiceCount, purchaseReturnCount, salesReturnCount, reservationCount] = await Promise.all([
         prisma.inventoryBalance.count({ where: { organizationId: orgId, variantId } }),
         prisma.stockMovement.count({ where: { organizationId: orgId, variantId } }),
+        prisma.purchaseRequisitionLine.count({ where: { variantId } }),
         prisma.purchaseOrderLine.count({ where: { variantId } }),
         prisma.salesOrderLine.count({ where: { variantId } }),
+        prisma.goodsReceiptLine.count({ where: { variantId } }),
+        prisma.quotationLine.count({ where: { variantId } }),
+        prisma.salesInvoiceLine.count({ where: { variantId } }),
+        prisma.purchaseReturnLine.count({ where: { variantId } }),
+        prisma.salesReturnLine.count({ where: { variantId } }),
+        prisma.stockReservation.count({ where: { organizationId: orgId, variantId } }),
       ]);
-      if (balCount + movCount + poCount + soCount > 0) {
+      if (balCount + movCount + prCount + poCount + soCount + receiptCount + quoteCount + invoiceCount + purchaseReturnCount + salesReturnCount + reservationCount > 0) {
         throw new AppError(
           409,
           ERROR_CODES.CONFLICT,
@@ -833,18 +997,279 @@ masterRouter.patch(
     try {
       const schema = z.object({
         name: z.string().min(2).optional(),
+        sku: z.string().min(2).optional(),
         description: z.string().optional().nullable(),
+        hsnCode: z.string().optional().nullable(),
+        categoryId: z.string().uuid().optional(),
+        unitId: z.string().uuid().optional(),
+        taxRateId: z.string().uuid().optional(),
         purchasePricePaise: z.number().int().nonnegative().optional(),
         sellingPricePaise: z.number().int().nonnegative().optional(),
+        trackInventory: z.boolean().optional(),
         reorderLevel: z.number().nonnegative().optional(),
+        preferredVendorId: z.string().uuid().optional().nullable(),
+        imageDocumentId: z.string().uuid().optional().nullable(),
         status: z.nativeEnum(RecordStatus).optional(),
+        attributes: z.array(z.object({
+          name: z.string().min(1),
+          values: z.array(z.string().min(1)).min(1),
+        })).optional(),
+        variants: z.array(z.object({
+          id: z.string().uuid().optional(),
+          sku: z.string().min(2),
+          variantName: z.string().min(1),
+          attributeValues: z.record(z.string(), z.string()),
+          purchasePricePaise: z.number().int().nonnegative(),
+          sellingPricePaise: z.number().int().nonnegative(),
+          reorderLevel: z.number().nonnegative(),
+          barcode: z.string().optional().nullable(),
+          imageDocumentId: z.string().uuid().optional().nullable(),
+          status: z.nativeEnum(RecordStatus),
+        })).optional(),
       });
       const body = schema.parse(req.body);
-      const updated = await prisma.product.updateMany({
-        where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
-        data: body,
+      const orgId = req.auth!.organizationId;
+      const product = await prisma.product.findFirst({
+        where: { id: String(req.params.id), organizationId: orgId },
       });
-      if (updated.count === 0) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Product not found.');
+      if (!product) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Product not found.');
+
+      const sku = body.sku?.trim().toUpperCase();
+      if (sku && sku !== product.sku) {
+        const duplicateProduct = await prisma.product.findFirst({
+          where: { organizationId: orgId, sku, id: { not: product.id } },
+          select: { id: true },
+        });
+        const duplicateVariant = await prisma.productVariant.findFirst({
+          where: { organizationId: orgId, sku },
+          select: { id: true },
+        });
+        if (duplicateProduct || duplicateVariant) {
+          throw new AppError(409, ERROR_CODES.DUPLICATE_SKU, 'Product SKU already exists.');
+        }
+      }
+
+      if ((body.sku && body.sku.trim().toUpperCase() !== product.sku) ||
+        (body.unitId && body.unitId !== product.unitId)) {
+        const [references, purchaseReturnLines, salesReturnLines] = await Promise.all([
+          prisma.product.findFirst({
+            where: { id: product.id, organizationId: orgId },
+            select: {
+              _count: {
+                select: {
+                  inventoryBalances: true,
+                  stockMovements: true,
+                  stockReservations: true,
+                  inventoryAlerts: true,
+                  requisitionLines: true,
+                  purchaseOrderLines: true,
+                  goodsReceiptLines: true,
+                  quotationLines: true,
+                  salesOrderLines: true,
+                  vendorInvoiceLines: true,
+                  salesInvoiceLines: true,
+                },
+              },
+            },
+          }),
+          prisma.purchaseReturnLine.count({ where: { productId: product.id } }),
+          prisma.salesReturnLine.count({ where: { productId: product.id } }),
+        ]);
+        if (
+          (references && Object.values(references._count).some((count) => count > 0)) ||
+          purchaseReturnLines + salesReturnLines > 0
+        ) {
+          throw new AppError(409, ERROR_CODES.CONFLICT, 'SKU and unit cannot change after inventory or transaction history exists.');
+        }
+      }
+
+      const [category, unit, taxRate, preferredVendor, image] = await Promise.all([
+        body.categoryId ? prisma.productCategory.findFirst({ where: { id: body.categoryId, organizationId: orgId } }) : null,
+        body.unitId ? prisma.unitOfMeasure.findFirst({ where: { id: body.unitId, organizationId: orgId } }) : null,
+        body.taxRateId ? prisma.taxRate.findFirst({ where: { id: body.taxRateId, organizationId: orgId } }) : null,
+        body.preferredVendorId ? prisma.vendor.findFirst({ where: { id: body.preferredVendorId, organizationId: orgId } }) : null,
+        body.imageDocumentId ? prisma.document.findFirst({
+          where: { id: body.imageDocumentId, organizationId: orgId, bucketName: env.SUPABASE_PRODUCT_BUCKET, deletedAt: null },
+        }) : null,
+      ]);
+      if (body.categoryId && !category) throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Category is invalid.');
+      if (body.unitId && !unit) throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Unit is invalid.');
+      if (body.taxRateId && !taxRate) throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Tax rate is invalid.');
+      if (body.preferredVendorId && !preferredVendor) throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Preferred vendor is invalid.');
+      if (body.imageDocumentId && !image) throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Product image is invalid.');
+
+      if (body.variants && product.productType !== ProductType.VARIABLE) {
+        throw new AppError(409, ERROR_CODES.CONFLICT, 'Simple products cannot be edited to add variants.');
+      }
+
+      const currentVariants = body.variants
+        ? await prisma.productVariant.findMany({ where: { organizationId: orgId, productId: product.id } })
+        : [];
+      if (body.variants) {
+        const submittedIds = body.variants.flatMap((variant) => variant.id ? [variant.id] : []);
+        if (currentVariants.length !== submittedIds.length || currentVariants.some((variant) => !submittedIds.includes(variant.id))) {
+          throw new AppError(409, ERROR_CODES.CONFLICT, 'Existing variants cannot be omitted or deleted from a product update.');
+        }
+        const submittedSkus = body.variants.map((variant) => variant.sku.trim().toUpperCase());
+        if (new Set(submittedSkus).size !== submittedSkus.length || submittedSkus.includes(product.sku)) {
+          throw new AppError(409, ERROR_CODES.DUPLICATE_SKU, 'Product and variant SKUs must be unique.');
+        }
+        const nameSet = new Set((body.attributes ?? []).map((attribute) => attribute.name.trim().toLowerCase()));
+        if (body.attributes && (nameSet.size !== body.attributes.length ||
+          body.attributes.some((attribute) => new Set(attribute.values.map((value) => value.trim().toLowerCase())).size !== attribute.values.length))) {
+          throw new AppError(409, ERROR_CODES.CONFLICT, 'Product attributes and values must be unique.');
+        }
+        const [productSkuConflict, variantConflicts] = await Promise.all([
+          prisma.product.findFirst({
+            where: { organizationId: orgId, sku: { in: submittedSkus } },
+            select: { sku: true },
+          }),
+          prisma.productVariant.findMany({
+            where: { organizationId: orgId, sku: { in: submittedSkus }, productId: { not: product.id } },
+            select: { sku: true },
+          }),
+        ]);
+        if (productSkuConflict || variantConflicts.length > 0) {
+          throw new AppError(409, ERROR_CODES.DUPLICATE_SKU, 'Product or variant SKU already exists.');
+        }
+        const combinations = body.variants.map((variant) => normalizeAttributeValues(variant.attributeValues));
+        if (new Set(combinations).size !== combinations.length) {
+          throw new AppError(409, ERROR_CODES.CONFLICT, 'Duplicate variant attribute combinations are not permitted.');
+        }
+      }
+
+      const nextAttributes = body.attributes?.map((attribute) => ({
+        name: attribute.name.trim(),
+        values: Array.from(new Set(attribute.values.map((value) => value.trim()))),
+      }));
+      const existingAttributes = body.variants && !nextAttributes
+        ? await prisma.productAttribute.findMany({
+            where: { productId: product.id },
+            include: { values: true },
+          })
+        : [];
+      const targetAttributes = nextAttributes ?? (body.variants
+        ? existingAttributes.map((attribute) => ({
+            name: attribute.name,
+            values: attribute.values.map((value) => value.value),
+          }))
+        : null);
+      if (targetAttributes) {
+        const variantsToValidate = body.variants ?? await prisma.productVariant.findMany({
+          where: { organizationId: orgId, productId: product.id },
+          select: { attributeValuesJson: true },
+        });
+        for (const variant of variantsToValidate) {
+          const values = 'attributeValues' in variant
+            ? variant.attributeValues
+            : variant.attributeValuesJson as Record<string, string>;
+          if (Object.keys(values).length !== targetAttributes.length ||
+            Object.entries(values).some(([name, value]) =>
+              !targetAttributes.some((attribute) => attribute.name === name && attribute.values.includes(value))
+            )) {
+            throw new AppError(409, ERROR_CODES.CONFLICT, 'Existing variant attributes cannot be removed or renamed while in use.');
+          }
+        }
+      }
+
+      if (body.variants) {
+        for (const variant of body.variants) {
+          const current = variant.id ? currentVariants.find((item) => item.id === variant.id) : undefined;
+          if (variant.id && !current) {
+            throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Product variant not found for this product.');
+          }
+          if (current && (
+            variant.sku.trim().toUpperCase() !== current.sku ||
+            normalizeAttributeValues(variant.attributeValues) !== normalizeAttributeValues(current.attributeValuesJson as Record<string, string>)
+          )) {
+            const references = await prisma.productVariant.findFirst({
+              where: { id: current.id, organizationId: orgId },
+              select: {
+                _count: {
+                  select: {
+                    inventoryBalances: true,
+                    stockMovements: true,
+                    stockReservations: true,
+                    requisitionLines: true,
+                    purchaseOrderLines: true,
+                    goodsReceiptLines: true,
+                    quotationLines: true,
+                    salesOrderLines: true,
+                    vendorInvoiceLines: true,
+                    salesInvoiceLines: true,
+                  },
+                },
+              },
+            });
+            if (references && Object.values(references._count).some((count) => count > 0)) {
+              throw new AppError(409, ERROR_CODES.CONFLICT, 'Variant SKU and attributes cannot change after inventory or transaction history exists.');
+            }
+          }
+          if (variant.imageDocumentId) {
+            const variantImage = await prisma.document.findFirst({
+              where: { id: variant.imageDocumentId, organizationId: orgId, bucketName: env.SUPABASE_PRODUCT_BUCKET, deletedAt: null },
+              select: { id: true },
+            });
+            if (!variantImage) throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Variant image is invalid.');
+          }
+        }
+      }
+
+      await prisma.$transaction(async (tx) => {
+        await tx.product.update({
+          where: { id: product.id },
+          data: {
+            ...(body.name !== undefined ? { name: body.name.trim() } : {}),
+            ...(sku !== undefined ? { sku } : {}),
+            ...(body.description !== undefined ? { description: body.description } : {}),
+            ...(body.hsnCode !== undefined ? { hsnCode: body.hsnCode } : {}),
+            ...(body.categoryId !== undefined ? { categoryId: body.categoryId } : {}),
+            ...(body.unitId !== undefined ? { unitId: body.unitId } : {}),
+            ...(body.taxRateId !== undefined ? { taxRateId: body.taxRateId } : {}),
+            ...(body.purchasePricePaise !== undefined ? { purchasePricePaise: body.purchasePricePaise } : {}),
+            ...(body.sellingPricePaise !== undefined ? { sellingPricePaise: body.sellingPricePaise } : {}),
+            ...(body.trackInventory !== undefined ? { trackInventory: body.trackInventory } : {}),
+            ...(body.reorderLevel !== undefined ? { reorderLevel: body.reorderLevel } : {}),
+            ...(body.preferredVendorId !== undefined ? { preferredVendorId: body.preferredVendorId } : {}),
+            ...(body.imageDocumentId !== undefined ? { imageDocumentId: body.imageDocumentId } : {}),
+            ...(body.status !== undefined ? { status: body.status } : {}),
+          },
+        });
+        if (nextAttributes) {
+          await tx.productAttribute.deleteMany({ where: { productId: product.id } });
+          for (const attribute of nextAttributes) {
+            await tx.productAttribute.create({
+              data: {
+                productId: product.id,
+                name: attribute.name,
+                values: { create: attribute.values.map((value) => ({ value })) },
+              },
+            });
+          }
+        }
+        if (body.variants) {
+          for (const variant of body.variants) {
+            const data = {
+              sku: variant.sku.trim().toUpperCase(),
+              variantName: variant.variantName.trim(),
+              attributeValuesJson: variant.attributeValues,
+              purchasePricePaise: variant.purchasePricePaise,
+              sellingPricePaise: variant.sellingPricePaise,
+              reorderLevel: variant.reorderLevel,
+              barcode: variant.barcode ?? null,
+              imageDocumentId: variant.imageDocumentId ?? null,
+              status: variant.status,
+            };
+            if (variant.id) {
+              await tx.productVariant.update({ where: { id: variant.id }, data });
+            } else {
+              await tx.productVariant.create({
+                data: { ...data, organizationId: orgId, productId: product.id },
+              });
+            }
+          }
+        }
+      });
       return sendSuccess(res, { id: String(req.params.id) }, 'Product updated successfully.');
     } catch (err) {
       next(err);
@@ -878,12 +1303,19 @@ masterRouter.post('/products/:id/restore', requireRoles(UserRole.ERP_ADMIN), asy
 
 masterRouter.delete('/products/:id', requireRoles(UserRole.ERP_ADMIN), async (req, res, next) => {
   try {
-    const [poLines, soLines, movements] = await Promise.all([
+    const [prLines, poLines, soLines, movements, receipts, quotations, salesInvoices, vendorInvoices, purchaseReturns, salesReturns] = await Promise.all([
+      prisma.purchaseRequisitionLine.count({ where: { productId: String(req.params.id) } }),
       prisma.purchaseOrderLine.count({ where: { productId: String(req.params.id) } }),
       prisma.salesOrderLine.count({ where: { productId: String(req.params.id) } }),
       prisma.stockMovement.count({ where: { productId: String(req.params.id) } }),
+      prisma.goodsReceiptLine.count({ where: { productId: String(req.params.id) } }),
+      prisma.quotationLine.count({ where: { productId: String(req.params.id) } }),
+      prisma.salesInvoiceLine.count({ where: { productId: String(req.params.id) } }),
+      prisma.vendorInvoiceLine.count({ where: { productId: String(req.params.id) } }),
+      prisma.purchaseReturnLine.count({ where: { productId: String(req.params.id) } }),
+      prisma.salesReturnLine.count({ where: { productId: String(req.params.id) } }),
     ]);
-    if (poLines > 0 || soLines > 0 || movements > 0) {
+    if (prLines + poLines + soLines + movements + receipts + quotations + salesInvoices + vendorInvoices + purchaseReturns + salesReturns > 0) {
       throw new AppError(409, ERROR_CODES.RECORD_IN_USE, 'This record is being used by existing transactions and cannot be deleted.');
     }
     await prisma.product.deleteMany({

@@ -4,7 +4,8 @@ import multer from 'multer';
 import { ERROR_CODES } from '@enterprisex/shared';
 import { prisma } from '../../config/prisma';
 import { env } from '../../config/env';
-import { authenticate } from '../../middleware/auth';
+import { authenticate, requireRoles } from '../../middleware/auth';
+import { UserRole } from '@prisma/client';
 import { AppError, sendSuccess } from '../../utils/errors';
 import {
   createSignedDownloadUrl,
@@ -49,6 +50,9 @@ documentsRouter.post('/upload', upload.single('file'), async (req, res, next) =>
     }
 
     const bucket = String(req.body.bucket || env.SUPABASE_DOCUMENT_BUCKET);
+    if (bucket === env.SUPABASE_PRODUCT_BUCKET && req.auth!.role !== UserRole.ERP_ADMIN) {
+      throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Only ERP Administrators can upload product images.');
+    }
     const maxBytes = BUCKET_MAX_BYTES[bucket];
     if (!maxBytes) {
       throw new AppError(400, ERROR_CODES.VALIDATION_ERROR, 'Invalid storage bucket.');
@@ -123,6 +127,17 @@ documentsRouter.delete('/:id', async (req, res, next) => {
       },
     });
     if (!doc) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Document not found.');
+    if (doc.bucketName === env.SUPABASE_PRODUCT_BUCKET && req.auth!.role !== UserRole.ERP_ADMIN) {
+      throw new AppError(403, ERROR_CODES.FORBIDDEN, 'Only ERP Administrators can delete product images.');
+    }
+
+    const [productReferences, variantReferences] = await Promise.all([
+      prisma.product.count({ where: { organizationId: doc.organizationId, imageDocumentId: doc.id } }),
+      prisma.productVariant.count({ where: { organizationId: doc.organizationId, imageDocumentId: doc.id } }),
+    ]);
+    if (productReferences + variantReferences > 0) {
+      throw new AppError(409, ERROR_CODES.RECORD_IN_USE, 'This image is still assigned to a product.');
+    }
 
     await deleteFromSupabaseStorage({ bucket: doc.bucketName, objectKey: doc.storageObjectKey });
     await prisma.document.update({

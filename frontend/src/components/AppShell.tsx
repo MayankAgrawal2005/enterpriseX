@@ -6,19 +6,58 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
+  BarChart3,
+  Boxes,
+  Building2,
   Bot,
   ChevronLeft,
   ChevronRight,
+  CircleDollarSign,
+  ClipboardList,
+  FileText,
+  Landmark,
   LogOut,
+  LayoutDashboard,
   Menu,
+  Package,
+  Receipt,
   Search,
-  User as UserIcon,
+  Settings,
+  ShieldCheck,
+  ShoppingCart,
+  Truck,
+  UserCircle,
+  Users,
+  Warehouse,
   X,
+  type LucideIcon,
 } from 'lucide-react';
 import { ROLE_DISPLAY_NAMES, SIDEBAR_NAVIGATION, UserRole } from '@enterprisex/shared';
 import { apiFetch, QUERY_KEYS } from '@/lib/api';
 import { EnterpriseLogo } from './EnterpriseLogo';
 import { toast } from 'sonner';
+
+function getNavigationIcon(label: string): LucideIcon {
+  const normalized = label.toLowerCase();
+  if (normalized.includes('dashboard') || normalized.includes('overview')) return LayoutDashboard;
+  if (normalized.includes('vendor') || normalized.includes('supplier') || normalized.includes('purchase')) return Truck;
+  if (normalized.includes('customer') || normalized.includes('staff') || normalized.includes('user')) return Users;
+  if (normalized.includes('product') || normalized.includes('stock') || normalized.includes('inventory')) return Package;
+  if (normalized.includes('warehouse')) return Warehouse;
+  if (normalized.includes('approval') || normalized.includes('permission') || normalized.includes('security')) return ShieldCheck;
+  if (normalized.includes('journal') || normalized.includes('account') || normalized.includes('ledger')) return Landmark;
+  if (normalized.includes('payment') || normalized.includes('invoice') || normalized.includes('credit')) return CircleDollarSign;
+  if (normalized.includes('report') || normalized.includes('analytics')) return BarChart3;
+  if (normalized.includes('branch') || normalized.includes('department') || normalized.includes('company')) return Building2;
+  if (normalized.includes('order') || normalized.includes('quotation') || normalized.includes('return')) return ShoppingCart;
+  if (normalized.includes('receipt') || normalized.includes('period') || normalized.includes('document')) return Receipt;
+  if (normalized.includes('profile')) return UserCircle;
+  if (normalized.includes('setting') || normalized.includes('configuration')) return Settings;
+  if (normalized.includes('assistant') || normalized.includes('ai')) return Bot;
+  if (normalized.includes('request') || normalized.includes('import') || normalized.includes('export')) return ClipboardList;
+  if (normalized.includes('integration') || normalized.includes('system') || normalized.includes('audit')) return Boxes;
+  return FileText;
+}
 
 export interface CurrentUser {
   id: string;
@@ -111,12 +150,13 @@ export function AppShell({
     : navItems;
 
   const sections = Array.from(new Set(filteredNav.map((n) => n.section || 'Navigation')));
+  const mobileSections = Array.from(new Set(filteredNav.map((n) => n.section || 'Navigation')));
 
   return (
     <div className="min-h-screen flex bg-[#F7F4EB] text-[#202C36]">
       {/* Desktop Sidebar */}
       <aside
-        className={`hidden lg:flex flex-col border-r border-[#E4E0D6] bg-[#EFEADF]/80 backdrop-blur-sm transition-all duration-200 shrink-0 ${
+        className={`hidden lg:flex h-screen sticky top-0 flex-col border-r border-[#E4E0D6] bg-[#EFEADF]/80 backdrop-blur-sm transition-all duration-200 shrink-0 ${
           collapsed ? 'w-[74px]' : 'w-[250px]'
         }`}
       >
@@ -157,18 +197,20 @@ export function AppShell({
                   .filter((item) => (item.section || 'Navigation') === section)
                   .map((item) => {
                     const active = pathname === item.href || pathname.startsWith(item.href + '/');
+                    const Icon = getNavigationIcon(item.label);
                     return (
                       <Link
                         key={item.href + item.label}
                         href={item.href}
-                        className={`flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                        className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
                           active
                             ? 'bg-[#24465F] text-white shadow-sm'
                             : 'text-[#202C36] hover:bg-[#E4E0D6]/60'
                         }`}
                         title={item.label}
                       >
-                        <span className="truncate">{collapsed ? item.label.slice(0, 2) : item.label}</span>
+                        <Icon className="h-4 w-4 shrink-0" />
+                        {!collapsed && <span className="truncate">{item.label}</span>}
                       </Link>
                     );
                   })}
@@ -177,20 +219,21 @@ export function AppShell({
           ))}
         </nav>
 
-        {!collapsed && (
-          <div className="p-3 border-t border-[#E4E0D6] space-y-2 text-xs text-[#64748B]">
+        <div className="p-3 border-t border-[#E4E0D6] space-y-2 text-xs text-[#64748B]">
+          {!collapsed && (
             <div>
               <div className="font-medium text-[#202C36] truncate">{user.fullName}</div>
               <div>{ROLE_DISPLAY_NAMES[user.role]}</div>
             </div>
-            <button
-              onClick={handleLogout}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[#991B1B] hover:bg-[#FEE2E2]/70 font-medium transition-colors"
-            >
-              <LogOut className="h-3.5 w-3.5" /> Logout
-            </button>
-          </div>
-        )}
+          )}
+          <button
+            onClick={handleLogout}
+            className={`w-full flex items-center ${collapsed ? 'justify-center' : 'gap-2'} px-2.5 py-1.5 rounded-lg text-[#991B1B] hover:bg-[#FEE2E2]/70 font-medium transition-colors`}
+            title="Logout"
+          >
+            <LogOut className="h-3.5 w-3.5" /> {!collapsed && 'Logout'}
+          </button>
+        </div>
       </aside>
 
       {/* Mobile Sidebar Drawer */}
@@ -207,22 +250,53 @@ export function AppShell({
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-              {navItems.map((item) => (
-                <Link
-                  key={item.href + item.label}
-                  href={item.href}
-                  onClick={() => setMobileOpen(false)}
-                  className={`block px-3 py-2 rounded-lg text-sm font-medium ${
-                    pathname === item.href
-                      ? 'bg-[#24465F] text-white'
-                      : 'text-[#202C36] hover:bg-[#E4E0D6]'
-                  }`}
-                >
-                  {item.label}
-                </Link>
+            <div className="p-3 border-b border-[#E4E0D6]">
+              <div className="flex items-center bg-white border border-[#E4E0D6] rounded-lg px-2.5 py-2">
+                <Search className="h-4 w-4 text-[#64748B] mr-2 shrink-0" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filter navigation..."
+                  className="bg-transparent text-xs w-full focus:outline-none"
+                />
+              </div>
+            </div>
+            <nav className="flex-1 overflow-y-auto p-3 space-y-4">
+              {mobileSections.map((section) => (
+                <div key={section}>
+                  {section !== 'Navigation' && <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">{section}</div>}
+                  <div className="space-y-0.5">
+                    {filteredNav.filter((item) => (item.section || 'Navigation') === section).map((item) => {
+                      const Icon = getNavigationIcon(item.label);
+                      const active = pathname === item.href || pathname.startsWith(item.href + '/');
+                      return (
+                        <Link
+                          key={item.href + item.label}
+                          href={item.href}
+                          onClick={() => setMobileOpen(false)}
+                          className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium ${
+                            active ? 'bg-[#24465F] text-white' : 'text-[#202C36] hover:bg-[#E4E0D6]'
+                          }`}
+                        >
+                          <Icon className="h-4 w-4 shrink-0" />
+                          <span>{item.label}</span>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                </div>
               ))}
             </nav>
+            <div className="p-3 border-t border-[#E4E0D6] space-y-2">
+              <div className="text-xs text-[#64748B]">
+                <div className="font-medium text-[#202C36]">{user.fullName}</div>
+                <div>{ROLE_DISPLAY_NAMES[user.role]}</div>
+              </div>
+              <button onClick={handleLogout} className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-[#991B1B] hover:bg-[#FEE2E2]/70">
+                <LogOut className="h-4 w-4" /> Logout
+              </button>
+            </div>
           </div>
         </div>
       )}

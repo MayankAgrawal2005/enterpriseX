@@ -6,8 +6,10 @@ import {
   FulfillmentStatus,
   JournalStatus,
   PaymentTerms,
+  Prisma,
   QuotationStatus,
   RecordStatus,
+  ReturnStatus,
   SalesOrderStatus,
   ShipmentStatus,
   StockMovementType,
@@ -22,6 +24,7 @@ import { createOutboxEvent, recordAuditEvent } from '../../utils/audit';
 import { createApprovalRequestForTransaction } from '../approvals/approval.service';
 import { generateErpPdfBuffer } from '../../utils/pdf';
 import { findInventoryBalance } from '../../utils/inventoryBalance';
+import { resolveStockableProduct } from '../../utils/stockableProduct';
 
 export const salesRouter = Router();
 salesRouter.use(authenticate);
@@ -42,7 +45,12 @@ salesRouter.get('/quotations', async (req, res, next) => {
         orderBy: { createdAt: 'desc' },
         include: {
           customer: { select: { id: true, name: true, code: true } },
-          lines: { include: { product: { select: { id: true, name: true, sku: true } } } },
+          lines: {
+            include: {
+              product: { select: { id: true, name: true, sku: true } },
+              variant: { select: { sku: true, variantName: true, attributeValuesJson: true } },
+            },
+          },
         },
       }),
       prisma.quotation.count({ where }),
@@ -100,11 +108,15 @@ salesRouter.post(
         const lineRecords = [];
 
         for (const l of body.lines) {
-          const prod = await tx.product.findFirst({
-            where: { id: l.productId, organizationId: orgId, status: RecordStatus.ACTIVE },
-            include: { unit: true, taxRate: true },
+          const stockable = await resolveStockableProduct(tx, {
+            organizationId: orgId,
+            productId: l.productId,
+            variantId: l.variantId,
           });
-          if (!prod) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Product not found.');
+          const prod = stockable.product;
+          if (!prod.unit.allowsFractionalQuantity && !Number.isInteger(l.quantity)) {
+            throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, `Unit "${prod.unit.symbol}" does not allow fractional quantities.`);
+          }
 
           const calc = calculateLineAmounts({
             quantity: l.quantity,
@@ -122,8 +134,8 @@ salesRouter.post(
 
           lineRecords.push({
             productId: prod.id,
-            variantId: l.variantId || null,
-            skuSnapshot: prod.sku,
+            variantId: stockable.variant?.id ?? null,
+            skuSnapshot: stockable.skuSnapshot,
             quantity: l.quantity,
             unitSymbol: prod.unit.symbol,
             unitPricePaise: l.unitPricePaise,
@@ -171,7 +183,11 @@ salesRouter.get('/quotations/:id/pdf', async (req, res, next) => {
   try {
     const q = await prisma.quotation.findFirst({
       where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
-      include: { organization: true, customer: true, lines: { include: { product: true } } },
+      include: {
+        organization: true,
+        customer: true,
+        lines: { include: { product: true, variant: { select: { sku: true, variantName: true } } } },
+      },
     });
     if (!q) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Quotation not found.');
 
@@ -194,7 +210,7 @@ salesRouter.get('/quotations/:id/pdf', async (req, res, next) => {
       ],
       rows: q.lines.map((l) => [
         l.skuSnapshot,
-        l.product.name,
+        l.variant ? `${l.product.name} (${l.variant.variantName})` : l.product.name,
         `${Number(l.quantity)} ${l.unitSymbol}`,
         formatINR(l.unitPricePaise),
         formatINR(l.lineTotalPaise),
@@ -234,7 +250,12 @@ salesRouter.get('/orders', async (req, res, next) => {
         include: {
           customer: { select: { id: true, name: true, code: true } },
           warehouse: { select: { id: true, name: true, code: true } },
-          lines: { include: { product: { select: { id: true, name: true, sku: true } } } },
+          lines: {
+            include: {
+              product: { select: { id: true, name: true, sku: true } },
+              variant: { select: { sku: true, variantName: true } },
+            },
+          },
         },
       }),
       prisma.salesOrder.count({ where }),
@@ -254,7 +275,7 @@ salesRouter.get('/orders/:id', async (req, res, next) => {
         warehouse: true,
         branch: true,
         department: true,
-        lines: { include: { product: true } },
+        lines: { include: { product: true, variant: true } },
         shipments: true,
         salesInvoices: true,
       },
@@ -325,11 +346,15 @@ salesRouter.post(
         const lineRecords = [];
 
         for (const l of body.lines) {
-          const prod = await tx.product.findFirst({
-            where: { id: l.productId, organizationId: orgId, status: RecordStatus.ACTIVE },
-            include: { unit: true, taxRate: true },
+          const stockable = await resolveStockableProduct(tx, {
+            organizationId: orgId,
+            productId: l.productId,
+            variantId: l.variantId,
           });
-          if (!prod) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Product not found or inactive.');
+          const prod = stockable.product;
+          if (!prod.unit.allowsFractionalQuantity && !Number.isInteger(l.orderedQuantity)) {
+            throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, `Unit "${prod.unit.symbol}" does not allow fractional quantities.`);
+          }
 
           const calc = calculateLineAmounts({
             quantity: l.orderedQuantity,
@@ -350,8 +375,8 @@ salesRouter.post(
 
           lineRecords.push({
             productId: prod.id,
-            variantId: l.variantId || null,
-            skuSnapshot: prod.sku,
+            variantId: stockable.variant?.id ?? null,
+            skuSnapshot: stockable.skuSnapshot,
             orderedQuantity: l.orderedQuantity,
             unitSymbol: prod.unit.symbol,
             unitPricePaise: l.unitPricePaise,
@@ -616,7 +641,12 @@ salesRouter.get('/orders/:id/pdf', async (req, res, next) => {
   try {
     const so = await prisma.salesOrder.findFirst({
       where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
-      include: { organization: true, customer: true, warehouse: true, lines: { include: { product: true } } },
+      include: {
+        organization: true,
+        customer: true,
+        warehouse: true,
+        lines: { include: { product: true, variant: { select: { sku: true, variantName: true } } } },
+      },
     });
     if (!so) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Sales order not found.');
 
@@ -640,7 +670,7 @@ salesRouter.get('/orders/:id/pdf', async (req, res, next) => {
       ],
       rows: so.lines.map((l) => [
         l.skuSnapshot,
-        l.product.name,
+        l.variant ? `${l.product.name} (${l.variant.variantName})` : l.product.name,
         `${Number(l.orderedQuantity)} ${l.unitSymbol}`,
         formatINR(l.unitPricePaise),
         formatINR(l.taxPaise),
@@ -1090,7 +1120,11 @@ salesRouter.get('/returns', async (req, res, next) => {
   try {
     const items = await prisma.salesReturn.findMany({
       where: { organizationId: req.auth!.organizationId },
-      include: { customer: { select: { name: true } }, salesOrder: { select: { orderNumber: true } }, lines: true },
+      include: {
+        customer: { select: { name: true } },
+        salesOrder: { select: { orderNumber: true } },
+        lines: { include: { variant: { select: { sku: true, variantName: true } } } },
+      },
       orderBy: { createdAt: 'desc' },
     });
     return sendSuccess(res, items);
@@ -1110,10 +1144,117 @@ salesRouter.post(
         shipmentId: z.string().uuid(),
         warehouseId: z.string().uuid(),
         reason: z.string().min(2),
-        lines: z.array(z.object({ productId: z.string().uuid(), returnQuantity: z.number().positive(), unitPricePaise: z.number().int().positive(), condition: z.string().default('RESELLABLE') })).min(1),
+        lines: z.array(z.object({
+          productId: z.string().uuid(),
+          variantId: z.string().uuid().optional().nullable(),
+          salesOrderLineId: z.string().uuid().optional(),
+          returnQuantity: z.number().positive(),
+          unitPricePaise: z.number().int().positive(),
+          condition: z.string().default('RESELLABLE'),
+        })).min(1),
       });
       const body = schema.parse(req.body);
       const created = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`
+          SELECT "id" FROM "Shipment"
+          WHERE "id" = ${body.shipmentId} AND "organizationId" = ${req.auth!.organizationId}
+          FOR UPDATE
+        `;
+        const order = await tx.salesOrder.findFirst({
+          where: {
+            id: body.salesOrderId,
+            organizationId: req.auth!.organizationId,
+            customerId: body.customerId,
+            warehouseId: body.warehouseId,
+          },
+          include: {
+            shipments: {
+              where: { id: body.shipmentId },
+              include: {
+                lines: {
+                  include: {
+                    salesOrderLine: { include: { product: { include: { unit: true } } } },
+                  },
+                },
+              },
+            },
+          },
+        });
+        const shipment = order?.shipments[0];
+        if (
+          !order ||
+          !shipment ||
+          (shipment.status !== ShipmentStatus.DISPATCHED &&
+            shipment.status !== ShipmentStatus.IN_TRANSIT &&
+            shipment.status !== ShipmentStatus.DELIVERED)
+        ) {
+          throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Sales return must reference a dispatched shipment for the selected order, customer, and warehouse.');
+        }
+
+        const quantityBySku = (productId: string, variantId: string | null) => `${productId}:${variantId ?? ''}`;
+        const dispatchedBySku = new Map<string, Prisma.Decimal>();
+        for (const shipmentLine of shipment.lines) {
+          const orderLine = shipmentLine.salesOrderLine;
+          const key = quantityBySku(orderLine.productId, orderLine.variantId);
+          dispatchedBySku.set(
+            key,
+            (dispatchedBySku.get(key) ?? new Prisma.Decimal(0)).add(shipmentLine.dispatchQuantity)
+          );
+        }
+        const priorReturns = await tx.salesReturnLine.findMany({
+          where: {
+            salesReturn: {
+              shipmentId: shipment.id,
+              status: { notIn: [ReturnStatus.REJECTED, ReturnStatus.CANCELLED] },
+            },
+          },
+          select: { productId: true, variantId: true, returnQuantity: true },
+        });
+        const previouslyReturnedBySku = new Map<string, Prisma.Decimal>();
+        for (const returnLine of priorReturns) {
+          const key = quantityBySku(returnLine.productId, returnLine.variantId);
+          previouslyReturnedBySku.set(
+            key,
+            (previouslyReturnedBySku.get(key) ?? new Prisma.Decimal(0)).add(returnLine.returnQuantity)
+          );
+        }
+        const returnedInRequestBySku = new Map<string, Prisma.Decimal>();
+        const lineData = body.lines.map((line) => {
+          const matches = shipment.lines.filter((shipmentLine) => {
+            const orderLine = shipmentLine.salesOrderLine;
+            return orderLine.productId === line.productId &&
+              (orderLine.variantId ?? null) === (line.variantId ?? null) &&
+              (!line.salesOrderLineId || orderLine.id === line.salesOrderLineId);
+          });
+          if (matches.length !== 1) {
+            throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Sales return item does not uniquely match a dispatched sales order SKU.');
+          }
+          const shipmentLine = matches[0];
+          const orderLine = shipmentLine.salesOrderLine;
+          const key = quantityBySku(orderLine.productId, orderLine.variantId);
+          const returnQuantity = new Prisma.Decimal(line.returnQuantity);
+          const accumulatedQuantity = (previouslyReturnedBySku.get(key) ?? new Prisma.Decimal(0))
+            .add(returnedInRequestBySku.get(key) ?? new Prisma.Decimal(0))
+            .add(returnQuantity);
+          if (accumulatedQuantity.gt(dispatchedBySku.get(key) ?? new Prisma.Decimal(0))) {
+            throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Sales return quantity exceeds the dispatched quantity.');
+          }
+          returnedInRequestBySku.set(
+            key,
+            (returnedInRequestBySku.get(key) ?? new Prisma.Decimal(0)).add(returnQuantity)
+          );
+          if (!orderLine.product.unit.allowsFractionalQuantity && !Number.isInteger(line.returnQuantity)) {
+            throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, `Unit "${orderLine.product.unit.symbol}" does not allow fractional quantities.`);
+          }
+          return {
+            productId: orderLine.productId,
+            variantId: orderLine.variantId,
+            returnQuantity: line.returnQuantity,
+            condition: line.condition,
+            unitPricePaise: line.unitPricePaise,
+            lineTotalPaise: Math.round(line.returnQuantity * line.unitPricePaise),
+          };
+        });
         const returnNumber = await nextDocumentNumber(tx, req.auth!.organizationId, DOC_PREFIXES.SALES_RETURN);
         const totalPaise = body.lines.reduce((s, l) => s + Math.round(l.returnQuantity * l.unitPricePaise), 0);
         return tx.salesReturn.create({
@@ -1128,15 +1269,7 @@ salesRouter.post(
             reason: body.reason,
             totalPaise,
             createdByUserId: req.auth!.userId,
-            lines: {
-              create: body.lines.map((l) => ({
-                productId: l.productId,
-                returnQuantity: l.returnQuantity,
-                condition: l.condition,
-                unitPricePaise: l.unitPricePaise,
-                lineTotalPaise: Math.round(l.returnQuantity * l.unitPricePaise),
-              })),
-            },
+            lines: { create: lineData },
           },
           include: { lines: true },
         });

@@ -19,12 +19,18 @@ interface ProductVariantItem {
   reorderLevel: number;
   availableStock: number;
   status: string;
+  imageDocumentId?: string | null;
+  barcode?: string | null;
 }
 
 interface ProductItem {
   id: string;
   sku: string;
   name: string;
+  description?: string | null;
+  hsnCode?: string | null;
+  imageDocumentId?: string | null;
+  trackInventory?: boolean;
   productType?: 'SIMPLE' | 'VARIABLE';
   hasVariants?: boolean;
   category: { id: string; name: string };
@@ -36,6 +42,7 @@ interface ProductItem {
   availableStock: number;
   status: string;
   variants?: ProductVariantItem[];
+  attributes?: Array<{ id: string; name: string; values: Array<{ value: string }> }>;
 }
 
 interface DraftAttribute {
@@ -44,23 +51,45 @@ interface DraftAttribute {
 }
 
 interface DraftVariant {
+  id?: string;
   sku: string;
   variantName: string;
   attributeValues: Record<string, string>;
   purchasePrice: string;
   sellingPrice: string;
   reorderLevel: string;
+  imageDocumentId?: string | null;
+  imagePreview?: string | null;
+  status: string;
+}
+
+function ProductThumbnail({ documentId, alt }: { documentId?: string | null; alt: string }) {
+  const { data } = useQuery({
+    queryKey: ['document-signed-url', documentId],
+    queryFn: () => apiFetch<{ signedUrl: string }>(`/documents/${documentId}/signed-url`),
+    enabled: Boolean(documentId),
+    staleTime: 4 * 60 * 1000,
+  });
+
+  return documentId && data?.signedUrl
+    ? <img src={data.signedUrl} alt={alt} className="h-10 w-10 rounded object-cover border border-[#E4E0D6]" />
+    : <div className="h-10 w-10 rounded border border-[#E4E0D6] bg-[#F7F4EB] flex items-center justify-center" aria-label="No product image">
+        <ImageIcon className="h-4 w-4 text-[#94A3B8]" />
+      </div>;
 }
 
 export default function ProductsPage() {
   const qc = useQueryClient();
   const [search, setSearch] = useState('');
   const [showAdd, setShowAdd] = useState(false);
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editSellingRupees, setEditSellingRupees] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [imageDocumentId, setImageDocumentId] = useState<string | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [previousImageDocumentId, setPreviousImageDocumentId] = useState<string | null>(null);
+  const [previousVariantImageIds, setPreviousVariantImageIds] = useState<string[]>([]);
   const [uploadingImg, setUploadingImg] = useState(false);
   const [savingProduct, setSavingProduct] = useState(false);
 
@@ -68,12 +97,15 @@ export default function ProductsPage() {
     name: '',
     sku: '',
     productType: 'SIMPLE' as 'SIMPLE' | 'VARIABLE',
+    description: '',
+    hsnCode: '',
     categoryId: '',
     unitId: '',
     taxRateId: '',
     purchasePrice: '',
     sellingPrice: '',
     reorderLevel: '10',
+    trackInventory: true,
   });
 
   const [attributes, setAttributes] = useState<DraftAttribute[]>([
@@ -102,6 +134,32 @@ export default function ProductsPage() {
   async function invalidateAll() {
     await qc.invalidateQueries({ queryKey: QUERY_KEYS.products });
     await qc.invalidateQueries({ queryKey: QUERY_KEYS.dashboard });
+  }
+
+  function resetProductForm() {
+    setForm({
+      name: '',
+      sku: '',
+      productType: 'SIMPLE',
+      description: '',
+      hsnCode: '',
+      categoryId: '',
+      unitId: '',
+      taxRateId: '',
+      purchasePrice: '',
+      sellingPrice: '',
+      reorderLevel: '10',
+      trackInventory: true,
+    });
+    setAttributes([
+      { name: 'Size', valuesText: 'M, L' },
+      { name: 'Colour', valuesText: 'White, Blue' },
+    ]);
+    setVariants([]);
+    setImageDocumentId(null);
+    setImagePreview(null);
+    setPreviousImageDocumentId(null);
+    setPreviousVariantImageIds([]);
   }
 
   function generateVariantCombinations() {
@@ -135,19 +193,34 @@ export default function ProductsPage() {
     const generated: DraftVariant[] = combos.map((combo) => {
       const vals = Object.values(combo);
       const suffix = vals.map((v) => v.slice(0, 3).toUpperCase()).join('-');
+      const current = variants.find((variant) =>
+        JSON.stringify(Object.entries(variant.attributeValues).sort(([a], [b]) => a.localeCompare(b))) ===
+        JSON.stringify(Object.entries(combo).sort(([a], [b]) => a.localeCompare(b)))
+      );
       return {
-        sku: `${baseSku}-${suffix}`,
-        variantName: vals.join(' / '),
+        ...(current?.id ? { id: current.id } : {}),
+        sku: current?.sku ?? `${baseSku}-${suffix}`,
+        variantName: current?.variantName ?? vals.join(' / '),
         attributeValues: combo,
-        purchasePrice: form.purchasePrice || '0',
-        sellingPrice: form.sellingPrice || '0',
-        reorderLevel: form.reorderLevel || '5',
+        purchasePrice: current?.purchasePrice ?? (form.purchasePrice || '0'),
+        sellingPrice: current?.sellingPrice ?? (form.sellingPrice || '0'),
+        reorderLevel: current?.reorderLevel ?? (form.reorderLevel || '5'),
+        imageDocumentId: current?.imageDocumentId,
+        imagePreview: current?.imagePreview,
+        status: current?.status ?? 'ACTIVE',
       };
     });
-    setVariants(generated);
+    const generatedKeys = new Set(generated.map((variant) =>
+      JSON.stringify(Object.entries(variant.attributeValues).sort(([a], [b]) => a.localeCompare(b)))
+    ));
+    setVariants([
+      ...generated,
+      ...variants.filter((variant) => variant.id &&
+        !generatedKeys.has(JSON.stringify(Object.entries(variant.attributeValues).sort(([a], [b]) => a.localeCompare(b)))))
+    ]);
   }
 
-  async function handleImageUpload(file: File) {
+  async function handleImageUpload(file: File, variantIndex?: number) {
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
       toast.error('Only PNG, JPEG, or WEBP images are allowed.');
       return;
@@ -161,14 +234,24 @@ export default function ProductsPage() {
       const fd = new FormData();
       fd.append('file', file);
       fd.append('bucket', 'product-images');
-      fd.append('entityType', 'PRODUCT');
+      fd.append('entityType', variantIndex === undefined ? 'PRODUCT' : 'PRODUCT_VARIANT');
+      if (editingProductId) fd.append('entityId', editingProductId);
       const res = await fetch('/api/v1/documents/upload', { method: 'POST', body: fd });
       const json = await res.json();
       if (!res.ok || !json.success) {
         throw new Error(json?.error?.message || 'Image upload failed.');
       }
-      setImageDocumentId(json.data.id);
-      setImagePreview(URL.createObjectURL(file));
+      const documentId = json.data.document.id as string;
+      if (variantIndex !== undefined) {
+        setVariants((current) => current.map((variant, index) =>
+          index === variantIndex
+            ? { ...variant,             imageDocumentId: documentId, imagePreview: URL.createObjectURL(file) }
+            : variant
+        ));
+      } else {
+        setImageDocumentId(documentId);
+        setImagePreview(URL.createObjectURL(file));
+      }
       toast.success('Product image uploaded.');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Image upload failed.');
@@ -177,20 +260,31 @@ export default function ProductsPage() {
     }
   }
 
-  async function handleCreate(e: React.FormEvent) {
+  async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     setSavingProduct(true);
     try {
+      const oldImageIds = [
+        previousImageDocumentId,
+        ...previousVariantImageIds,
+      ].filter((id): id is string => Boolean(id));
+      const nextImageIds = [
+        imageDocumentId,
+        ...variants.map((variant) => variant.imageDocumentId),
+      ].filter((id): id is string => Boolean(id));
       const payload: Record<string, unknown> = {
         name: form.name,
         sku: form.sku,
-        productType: form.productType,
+        ...(editingProductId ? {} : { productType: form.productType }),
         categoryId: form.categoryId,
         unitId: form.unitId,
         taxRateId: form.taxRateId,
+        description: form.description || null,
+        hsnCode: form.hsnCode || null,
         purchasePricePaise: rupeesToPaise(form.purchasePrice || '0'),
         sellingPricePaise: rupeesToPaise(form.sellingPrice || '0'),
         reorderLevel: Number(form.reorderLevel || 0),
+        trackInventory: form.trackInventory,
         imageDocumentId,
       };
 
@@ -202,44 +296,98 @@ export default function ProductsPage() {
         payload.attributes = attributes
           .map((a) => ({
             name: a.name.trim(),
-            values: a.valuesText.split(',').map((v) => v.trim()).filter(Boolean),
+            values: Array.from(new Set(a.valuesText.split(',').map((v) => v.trim()).filter(Boolean))),
           }))
           .filter((a) => a.name && a.values.length > 0);
         payload.variants = variants.map((v) => ({
+          ...(v.id ? { id: v.id } : {}),
           sku: v.sku,
           variantName: v.variantName,
           attributeValues: v.attributeValues,
           purchasePricePaise: rupeesToPaise(v.purchasePrice || form.purchasePrice || '0'),
           sellingPricePaise: rupeesToPaise(v.sellingPrice || form.sellingPrice || '0'),
           reorderLevel: Number(v.reorderLevel || 0),
+          imageDocumentId: v.imageDocumentId ?? null,
+          status: v.status,
         }));
       }
 
-      await apiFetch('/master/products', {
-        method: 'POST',
+      await apiFetch(editingProductId ? `/master/products/${editingProductId}` : '/master/products', {
+        method: editingProductId ? 'PATCH' : 'POST',
         body: JSON.stringify(payload),
       });
+      const obsoleteImageIds = Array.from(new Set(oldImageIds.filter((id) => !nextImageIds.includes(id))));
+      const cleanupResults = await Promise.allSettled(obsoleteImageIds.map((id) =>
+        apiFetch(`/documents/${id}`, { method: 'DELETE' })
+      ));
+      if (cleanupResults.some((result) => result.status === 'rejected')) {
+        toast.warning('Product saved, but an old image could not be removed because it may still be in use.');
+      }
       await invalidateAll();
-      toast.success('Product created successfully.');
+      toast.success(editingProductId ? 'Product updated successfully.' : 'Product created successfully.');
       setShowAdd(false);
-      setVariants([]);
-      setImageDocumentId(null);
-      setImagePreview(null);
-      setForm({
-        name: '',
-        sku: '',
-        productType: 'SIMPLE',
-        categoryId: '',
-        unitId: '',
-        taxRateId: '',
-        purchasePrice: '',
-        sellingPrice: '',
-        reorderLevel: '10',
-      });
+      setEditingProductId(null);
+      resetProductForm();
     } catch (err) {
-      toast.error(err instanceof ApiClientError ? err.message : 'Failed to create product.');
+      toast.error(err instanceof ApiClientError ? err.message : 'Failed to save product.');
     } finally {
       setSavingProduct(false);
+    }
+
+  }
+
+  async function handleEditProduct(product: ProductItem) {
+    setEditingProductId(product.id);
+    setForm({
+      name: product.name,
+      sku: product.sku,
+      productType: product.productType ?? 'SIMPLE',
+      description: product.description ?? '',
+      hsnCode: product.hsnCode ?? '',
+      categoryId: product.category.id,
+      unitId: product.unit.id,
+      taxRateId: product.taxRate.id,
+      purchasePrice: String((product.purchasePricePaise ?? 0) / 100),
+      sellingPrice: String(product.sellingPricePaise / 100),
+      reorderLevel: String(product.reorderLevel),
+      trackInventory: product.trackInventory ?? true,
+    });
+    setAttributes((product.attributes ?? []).map((attribute) => ({
+      name: attribute.name,
+      valuesText: attribute.values.map((value) => value.value).join(', '),
+    })));
+    setVariants((product.variants ?? []).map((variant) => ({
+      id: variant.id,
+      sku: variant.sku,
+      variantName: variant.variantName,
+      attributeValues: variant.attributeValues,
+      purchasePrice: String((variant.purchasePricePaise ?? 0) / 100),
+      sellingPrice: String(variant.sellingPricePaise / 100),
+      reorderLevel: String(variant.reorderLevel),
+      imageDocumentId: variant.imageDocumentId,
+      status: variant.status,
+    })));
+    setImageDocumentId(product.imageDocumentId ?? null);
+    setPreviousImageDocumentId(product.imageDocumentId ?? null);
+    setPreviousVariantImageIds((product.variants ?? []).flatMap((variant) => variant.imageDocumentId ? [variant.imageDocumentId] : []));
+    setImagePreview(null);
+    setShowAdd(true);
+    try {
+      if (product.imageDocumentId) {
+        const { signedUrl } = await apiFetch<{ signedUrl: string }>(`/documents/${product.imageDocumentId}/signed-url`);
+        setImagePreview(signedUrl);
+      }
+      const variantPreviews = await Promise.all((product.variants ?? []).map(async (variant) => {
+        if (!variant.imageDocumentId) return null;
+        const { signedUrl } = await apiFetch<{ signedUrl: string }>(`/documents/${variant.imageDocumentId}/signed-url`);
+        return { id: variant.id, signedUrl };
+      }));
+      setVariants((current) => current.map((variant) => ({
+        ...variant,
+        imagePreview: variantPreviews.find((preview) => preview?.id === variant.id)?.signedUrl ?? null,
+      })));
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Unable to load a product image preview.');
     }
   }
 
@@ -283,17 +431,27 @@ export default function ProductsPage() {
             placeholder="Search by SKU or product name..."
             className="px-3 py-2 rounded-lg border border-[#E4E0D6] bg-white text-sm w-72"
           />
-          <button onClick={() => setShowAdd(!showAdd)} className="ex-btn-primary px-4 py-2 text-sm font-medium">
+          <button onClick={() => {
+            if (showAdd) {
+              setShowAdd(false);
+              setEditingProductId(null);
+              resetProductForm();
+            } else {
+              setEditingProductId(null);
+              resetProductForm();
+              setShowAdd(true);
+            }
+          }} className="ex-btn-primary px-4 py-2 text-sm font-medium">
             Add Product
           </button>
         </div>
 
         {showAdd && (
-          <form onSubmit={handleCreate} className="ex-card p-5 space-y-4">
+          <form onSubmit={handleSave} className="ex-card p-5 space-y-4">
             <div className="grid sm:grid-cols-3 gap-3">
               <input placeholder="Product Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
               <input placeholder="Base SKU (e.g. SHIRT-BASE)" value={form.sku} onChange={(e) => setForm({ ...form, sku: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
-              <select value={form.productType} onChange={(e) => setForm({ ...form, productType: e.target.value as 'SIMPLE' | 'VARIABLE' })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm">
+              <select disabled={Boolean(editingProductId)} value={form.productType} onChange={(e) => setForm({ ...form, productType: e.target.value as 'SIMPLE' | 'VARIABLE' })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm disabled:bg-gray-100">
                 <option value="SIMPLE">Simple Product</option>
                 <option value="VARIABLE">Variable Product (Sizes / Colours / Variants)</option>
               </select>
@@ -312,6 +470,12 @@ export default function ProductsPage() {
               <input type="number" step="0.01" placeholder="Reference Purchase Price (INR, Optional)" value={form.purchasePrice} onChange={(e) => setForm({ ...form, purchasePrice: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
               <input type="number" step="0.01" placeholder="Default Selling Price (INR) *" value={form.sellingPrice} onChange={(e) => setForm({ ...form, sellingPrice: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
               <input type="number" placeholder="Reorder Level" value={form.reorderLevel} onChange={(e) => setForm({ ...form, reorderLevel: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
+              <input placeholder="HSN Code" value={form.hsnCode} onChange={(e) => setForm({ ...form, hsnCode: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
+              <input placeholder="Description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm sm:col-span-2" />
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={form.trackInventory} onChange={(e) => setForm({ ...form, trackInventory: e.target.checked })} />
+                Track inventory
+              </label>
               <div className="sm:col-span-3 flex flex-wrap items-center gap-3 p-3 rounded-lg bg-[#F7F4EB] border border-[#E4E0D6] text-xs">
                 <ImageIcon className="h-4 w-4 text-[#24465F]" />
                 <span className="font-medium">Product Image (Private Bucket):</span>
@@ -330,6 +494,9 @@ export default function ProductsPage() {
                     <img src={imagePreview} alt="Preview" className="h-10 w-10 rounded object-cover border border-[#E4E0D6]" />
                     <button type="button" onClick={() => { setImageDocumentId(null); setImagePreview(null); }} className="text-[#991B1B] underline">Remove</button>
                   </div>
+                )}
+                {imageDocumentId && !imagePreview && (
+                  <button type="button" onClick={() => setImageDocumentId(null)} className="text-[#991B1B] underline">Remove current image</button>
                 )}
               </div>
             </div>
@@ -398,6 +565,8 @@ export default function ProductsPage() {
                           <th className="p-2 text-left">Purchase (INR)</th>
                           <th className="p-2 text-left">Selling (INR)</th>
                           <th className="p-2 text-left">Reorder</th>
+                          <th className="p-2 text-left">Variant Image</th>
+                          <th className="p-2 text-left">Status</th>
                           <th className="p-2"></th>
                         </tr>
                       </thead>
@@ -420,7 +589,23 @@ export default function ProductsPage() {
                               <input type="number" value={v.reorderLevel} onChange={(e) => { const n = [...variants]; n[i].reorderLevel = e.target.value; setVariants(n); }} className="w-16 px-2 py-1 border rounded" required />
                             </td>
                             <td className="p-1.5">
-                              <button type="button" onClick={() => setVariants(variants.filter((_, idx) => idx !== i))} className="text-[#991B1B]">
+                              <input type="file" accept="image/png,image/jpeg,image/webp" disabled={uploadingImg} onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) handleImageUpload(file, i);
+                              }} className="max-w-32" />
+                              {v.imagePreview && <img src={v.imagePreview} alt="" className="mt-1 h-8 w-8 rounded object-cover" />}
+                              {v.imageDocumentId && <button type="button" onClick={() => setVariants((current) => current.map((item, index) =>
+                                index === i ? { ...item, imageDocumentId: null, imagePreview: null } : item
+                              ))} className="block text-[#991B1B] underline">Remove</button>}
+                            </td>
+                            <td className="p-1.5">
+                              <select value={v.status} onChange={(e) => { const n = [...variants]; n[i].status = e.target.value; setVariants(n); }} className="px-2 py-1 border rounded">
+                                <option value="ACTIVE">Active</option>
+                                <option value="ARCHIVED">Archived</option>
+                              </select>
+                            </td>
+                            <td className="p-1.5">
+                              <button type="button" disabled={Boolean(v.id)} onClick={() => setVariants(variants.filter((_, idx) => idx !== i))} className="text-[#991B1B] disabled:text-gray-400">
                                 Remove
                               </button>
                             </td>
@@ -436,9 +621,9 @@ export default function ProductsPage() {
             <div className="flex gap-2">
               <button type="submit" disabled={savingProduct || uploadingImg} className="ex-btn-emerald px-4 py-2 text-sm font-medium inline-flex items-center gap-1.5">
                 {savingProduct && <Loader2 className="h-4 w-4 animate-spin" />}
-                {savingProduct ? 'Saving Product...' : 'Save Product'}
+                {savingProduct ? editingProductId ? 'Updating Product...' : 'Saving Product...' : editingProductId ? 'Update Product' : 'Save Product'}
               </button>
-              <button type="button" onClick={() => setShowAdd(false)} className="px-4 py-2 text-sm rounded-lg border border-[#E4E0D6]">Cancel</button>
+              <button type="button" onClick={() => { setShowAdd(false); setEditingProductId(null); resetProductForm(); }} className="px-4 py-2 text-sm rounded-lg border border-[#E4E0D6]">Cancel</button>
             </div>
           </form>
         )}
@@ -447,6 +632,7 @@ export default function ProductsPage() {
           <table className="w-full text-sm">
             <thead className="bg-[#EFEADF] text-left text-xs uppercase text-[#64748B]">
               <tr>
+                <th className="p-3">Image</th>
                 <th className="p-3">SKU</th>
                 <th className="p-3">Product Name</th>
                 <th className="p-3">Type</th>
@@ -461,13 +647,14 @@ export default function ProductsPage() {
             </thead>
             <tbody className="divide-y divide-[#E4E0D6]">
               {isLoading ? (
-                <tr><td colSpan={10} className="p-6 text-center text-[#64748B]">Loading products...</td></tr>
+                <tr><td colSpan={11} className="p-6 text-center text-[#64748B]">Loading products...</td></tr>
               ) : (data?.items ?? []).length === 0 ? (
-                <tr><td colSpan={10} className="p-6 text-center text-[#64748B]">No products available.</td></tr>
+                <tr><td colSpan={11} className="p-6 text-center text-[#64748B]">No products available.</td></tr>
               ) : (
                 (data?.items ?? []).map((p) => (
                 <React.Fragment key={p.id}>
                   <tr>
+                    <td className="p-3"><ProductThumbnail documentId={p.imageDocumentId} alt={p.name} /></td>
                     <td className="p-3 font-medium">{p.sku}</td>
                     <td className="p-3">
                       <div className="font-medium">{p.name}</div>
@@ -497,18 +684,20 @@ export default function ProductsPage() {
                     <td className="p-3 font-medium">{p.availableStock} {p.unit.symbol}</td>
                     <td className="p-3"><StatusPill status={p.status} /></td>
                     <td className="p-3 space-x-2 text-xs">
-                      <button onClick={() => { setEditingId(p.id); setEditSellingRupees(String(p.sellingPricePaise / 100)); }} className="text-[#24465F] hover:underline">Edit</button>
+                      <button onClick={() => handleEditProduct(p)} className="text-[#24465F] hover:underline">Edit</button>
+                      <button onClick={() => { setEditingId(p.id); setEditSellingRupees(String(p.sellingPricePaise / 100)); }} className="text-[#24465F] hover:underline">Price</button>
                       <button onClick={() => handleArchiveToggle(p)} className="text-[#64748B] hover:underline">{p.status === 'ACTIVE' ? 'Archive' : 'Restore'}</button>
                       <button onClick={() => handleDelete(p.id)} className="text-[#991B1B] hover:underline">Delete</button>
                     </td>
                   </tr>
                   {expandedId === p.id && p.variants && (
                     <tr className="bg-[#F7F4EB]/70">
-                      <td colSpan={10} className="p-3">
+                      <td colSpan={11} className="p-3">
                         <div className="grid sm:grid-cols-3 gap-2 text-xs">
                           {p.variants.map((v) => (
                             <div key={v.id} className="p-2.5 rounded border border-[#E4E0D6] bg-white flex justify-between">
                               <div>
+                                <ProductThumbnail documentId={v.imageDocumentId} alt={v.variantName} />
                                 <div className="font-semibold text-[#24465F]">{v.sku}</div>
                                 <div className="text-[#64748B]">{v.variantName}</div>
                               </div>
