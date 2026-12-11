@@ -5,7 +5,31 @@ import { AppError } from '../utils/errors';
 import { ERROR_CODES } from '@enterprisex/shared';
 
 export function isRazorpayConfigured(): boolean {
-  return Boolean(env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET);
+  return Boolean(
+    env.RAZORPAY_ENABLED &&
+      env.PAYMENT_MODE === 'test' &&
+      env.RAZORPAY_KEY_ID.startsWith('rzp_test_') &&
+      env.RAZORPAY_KEY_SECRET
+  );
+}
+
+export function getRazorpayTestKeyId(): string {
+  if (!isRazorpayConfigured()) {
+    throw new AppError(
+      503,
+      ERROR_CODES.DEPENDENCY_UNAVAILABLE,
+      'Razorpay Test Mode checkout is not configured.'
+    );
+  }
+  return env.RAZORPAY_KEY_ID;
+}
+
+function createRazorpayClient(): Razorpay {
+  getRazorpayTestKeyId();
+  return new Razorpay({
+    key_id: env.RAZORPAY_KEY_ID,
+    key_secret: env.RAZORPAY_KEY_SECRET,
+  });
 }
 
 export async function createRazorpayTestOrder(params: {
@@ -14,33 +38,58 @@ export async function createRazorpayTestOrder(params: {
   notes?: Record<string, string>;
 }): Promise<{ id: string; amount: number; currency: string; isTestMode: boolean }> {
   if (!isRazorpayConfigured()) {
-    // Return clearly marked synthetic test order when keys are not yet supplied
-    return {
-      id: `order_mock_${Date.now()}`,
-      amount: params.amountPaise,
-      currency: 'INR',
-      isTestMode: true,
-    };
+    throw new AppError(
+      503,
+      ERROR_CODES.DEPENDENCY_UNAVAILABLE,
+      'Razorpay Test Mode checkout is not configured.'
+    );
   }
 
-  const client = new Razorpay({
-    key_id: env.RAZORPAY_KEY_ID,
-    key_secret: env.RAZORPAY_KEY_SECRET,
-  });
+  const client = createRazorpayClient();
+  try {
+    const order = await client.orders.create({
+      amount: params.amountPaise,
+      currency: 'INR',
+      receipt: params.receipt,
+      notes: params.notes,
+    });
+    return {
+      id: order.id,
+      amount: Number(order.amount),
+      currency: order.currency,
+      isTestMode: true,
+    };
+  } catch {
+    throw new AppError(
+      502,
+      ERROR_CODES.DEPENDENCY_UNAVAILABLE,
+      'Razorpay could not create the Test Mode order.'
+    );
+  }
+}
 
-  const order = await client.orders.create({
-    amount: params.amountPaise,
-    currency: 'INR',
-    receipt: params.receipt,
-    notes: params.notes,
-  });
+export async function fetchRazorpayTestPayment(paymentId: string) {
+  try {
+    return await createRazorpayClient().payments.fetch(paymentId);
+  } catch {
+    throw new AppError(
+      502,
+      ERROR_CODES.DEPENDENCY_UNAVAILABLE,
+      'Razorpay could not verify the payment status.'
+    );
+  }
+}
 
-  return {
-    id: order.id,
-    amount: Number(order.amount),
-    currency: order.currency,
-    isTestMode: true,
-  };
+export async function fetchRazorpayTestOrder(orderId: string) {
+  try {
+    return await createRazorpayClient().orders.fetch(orderId);
+  } catch {
+    throw new AppError(
+      502,
+      ERROR_CODES.DEPENDENCY_UNAVAILABLE,
+      'Razorpay could not verify the order.'
+    );
+  }
 }
 
 export function verifyRazorpayPaymentSignature(params: {
@@ -59,11 +108,18 @@ export function verifyRazorpayPaymentSignature(params: {
     .createHmac('sha256', env.RAZORPAY_KEY_SECRET)
     .update(`${params.orderId}|${params.paymentId}`)
     .digest('hex');
-  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(params.signature));
+  const actual = Buffer.from(params.signature, 'hex');
+  const expectedBuffer = Buffer.from(expected, 'hex');
+  return (
+    /^[a-f\d]{64}$/i.test(params.signature) &&
+    actual.length === expectedBuffer.length &&
+    crypto.timingSafeEqual(expectedBuffer, actual)
+  );
 }
 
 export function verifyRazorpayWebhookSignature(rawBody: Buffer, signature: string): boolean {
   if (!env.RAZORPAY_WEBHOOK_SECRET) return false;
+  if (!/^[a-f\d]{64}$/i.test(signature)) return false;
   const expected = crypto
     .createHmac('sha256', env.RAZORPAY_WEBHOOK_SECRET)
     .update(rawBody)

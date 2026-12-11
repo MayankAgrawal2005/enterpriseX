@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import {
   AccountType,
@@ -17,6 +18,7 @@ import {
 } from '@prisma/client';
 import { calculateLineAmounts, DOC_PREFIXES, ERROR_CODES, formatINR } from '@enterprisex/shared';
 import { prisma } from '../../config/prisma';
+import { env } from '../../config/env';
 import { authenticate, requireRoles } from '../../middleware/auth';
 import { AppError, sendPaginated, sendSuccess } from '../../utils/errors';
 import { nextDocumentNumber } from '../../utils/sequence';
@@ -24,7 +26,11 @@ import { createOutboxEvent, recordAuditEvent } from '../../utils/audit';
 import { createApprovalRequestForTransaction } from '../approvals/approval.service';
 import { generateErpPdfBuffer } from '../../utils/pdf';
 import { generateOpaqueToken } from '../../utils/crypto';
-import { createRazorpayTestOrder } from '../../integrations/razorpay';
+import {
+  createRazorpayTestOrder,
+  getRazorpayTestKeyId,
+} from '../../integrations/razorpay';
+import { sendTransactionalEmail } from '../../integrations/brevo';
 import { callPythonService } from '../../integrations/pythonClient';
 
 export const financeRouter = Router();
@@ -875,11 +881,64 @@ financeRouter.get('/sales-invoices', async (req, res, next) => {
           customer: { select: { id: true, name: true, code: true, email: true } },
           salesOrder: { select: { id: true, orderNumber: true } },
           lines: { include: { product: { select: { sku: true, name: true } } } },
+          paymentLinks: {
+            orderBy: { createdAt: 'desc' },
+            take: 5,
+            select: {
+              id: true,
+              token: true,
+              amountPaise: true,
+              customerEmail: true,
+              status: true,
+              expiresAt: true,
+              paidAt: true,
+              createdAt: true,
+            },
+          },
         },
       }),
       prisma.salesInvoice.count({ where }),
     ]);
-    return sendPaginated(res, items, total, page, pageSize);
+    const paymentLinkIds = items.flatMap((invoice) => invoice.paymentLinks.map((link) => link.id));
+    const emailLogs = paymentLinkIds.length
+      ? await prisma.emailDeliveryLog.findMany({
+          where: {
+            organizationId: req.auth!.organizationId,
+            relatedRecordId: { in: paymentLinkIds },
+            eventType: 'PAYMENT_LINK',
+          },
+          orderBy: { createdAt: 'desc' },
+          select: { relatedRecordId: true, status: true, createdAt: true },
+        })
+      : [];
+    const latestEmailByLink = new Map<string, (typeof emailLogs)[number]>();
+    for (const log of emailLogs) {
+      if (log.relatedRecordId && !latestEmailByLink.has(log.relatedRecordId)) {
+        latestEmailByLink.set(log.relatedRecordId, log);
+      }
+    }
+    const now = new Date();
+    const itemsWithDelivery = items.map((invoice) => ({
+      ...invoice,
+      paymentLinks: invoice.paymentLinks.map((link) => {
+        const latestEmail = latestEmailByLink.get(link.id);
+        return {
+          ...link,
+          customerEmail: invoice.customer.email,
+          status:
+            invoice.outstandingPaise <= 0
+              ? 'PAID'
+              : link.status === 'ACTIVE' && link.expiresAt <= now
+                ? 'EXPIRED'
+                : link.status === 'ACTIVE' && link.amountPaise > invoice.outstandingPaise
+                  ? 'CANCELLED'
+                  : link.status,
+          latestEmailStatus: latestEmail?.status ?? null,
+          latestEmailAt: latestEmail?.createdAt ?? null,
+        };
+      }),
+    }));
+    return sendPaginated(res, itemsWithDelivery, total, page, pageSize);
   } catch (err) {
     next(err);
   }
@@ -1541,48 +1600,249 @@ financeRouter.post(
       const schema = z.object({
         salesInvoiceId: z.string().uuid(),
         amountPaise: z.number().int().positive(),
-        customerEmail: z.string().email(),
-        expiresAt: z.string(),
+        expiresAt: z.string().datetime(),
       });
       const body = schema.parse(req.body);
-      const inv = await prisma.salesInvoice.findFirst({
-        where: { id: body.salesInvoiceId, organizationId: req.auth!.organizationId },
-      });
-      if (!inv) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Sales invoice not found.');
-      if (body.amountPaise > inv.outstandingPaise) {
-        throw new AppError(422, ERROR_CODES.PAYMENT_EXCEEDS_OUTSTANDING, 'Amount exceeds outstanding invoice balance.');
+      const organizationId = req.auth!.organizationId;
+      const publicKeyId = getRazorpayTestKeyId();
+      const requestedExpiry = new Date(body.expiresAt);
+      if (requestedExpiry <= new Date()) {
+        throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Payment link expiry must be in the future.');
       }
 
-      const rzpOrder = await createRazorpayTestOrder({
-        amountPaise: body.amountPaise,
-        receipt: inv.invoiceNumber,
-        notes: { salesInvoiceId: inv.id },
-      });
+      const result = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "SalesInvoice" WHERE "id" = ${body.salesInvoiceId}::uuid FOR UPDATE`;
+        const inv = await tx.salesInvoice.findFirst({
+          where: { id: body.salesInvoiceId, organizationId },
+          include: { customer: { select: { email: true } } },
+        });
+        if (!inv) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Sales invoice not found.');
+        if (inv.outstandingPaise <= 0) {
+          throw new AppError(409, ERROR_CODES.INVALID_STATE_TRANSITION, 'This invoice has no outstanding balance.');
+        }
+        if (body.amountPaise > inv.outstandingPaise) {
+          throw new AppError(422, ERROR_CODES.PAYMENT_EXCEEDS_OUTSTANDING, 'Amount exceeds outstanding invoice balance.');
+        }
+        if (!inv.customer.email.trim()) {
+          throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'The customer does not have an email address configured.');
+        }
 
-      const token = generateOpaqueToken(24);
-      const link = await prisma.paymentLink.create({
-        data: {
-          organizationId: req.auth!.organizationId,
-          token,
-          salesInvoiceId: inv.id,
-          customerEmail: body.customerEmail,
+        const now = new Date();
+        const activeLinks = await tx.paymentLink.findMany({
+          where: { salesInvoiceId: inv.id, status: 'ACTIVE' },
+          orderBy: { createdAt: 'desc' },
+        });
+        const reusableLink = activeLinks.find(
+          (link) =>
+            link.expiresAt > now &&
+            link.amountPaise === body.amountPaise &&
+            link.customerEmail.toLowerCase() === inv.customer.email.toLowerCase() &&
+            Boolean(link.razorpayOrderId && !link.razorpayOrderId.startsWith('order_mock_'))
+        );
+        if (reusableLink) {
+          await tx.paymentLink.updateMany({
+            where: { salesInvoiceId: inv.id, status: 'ACTIVE', id: { not: reusableLink.id } },
+            data: { status: 'CANCELLED' },
+          });
+          return {
+            link: reusableLink,
+            order: {
+              id: reusableLink.razorpayOrderId!,
+              amount: reusableLink.amountPaise,
+              currency: 'INR',
+              isTestMode: true,
+            },
+            reused: true,
+          };
+        }
+
+        await tx.paymentLink.updateMany({
+          where: { salesInvoiceId: inv.id, status: 'ACTIVE' },
+          data: { status: 'CANCELLED' },
+        });
+        const order = await createRazorpayTestOrder({
           amountPaise: body.amountPaise,
-          razorpayOrderId: rzpOrder.id,
-          expiresAt: new Date(body.expiresAt),
-        },
-      });
+          receipt: inv.invoiceNumber,
+          notes: { salesInvoiceId: inv.id },
+        });
+        if (order.id.startsWith('order_mock_')) {
+          throw new AppError(
+            503,
+            ERROR_CODES.DEPENDENCY_UNAVAILABLE,
+            'A real Razorpay Test Mode order could not be created.'
+          );
+        }
+
+        const link = await tx.paymentLink.create({
+          data: {
+            organizationId,
+            token: generateOpaqueToken(24),
+            salesInvoiceId: inv.id,
+            customerEmail: inv.customer.email,
+            amountPaise: body.amountPaise,
+            razorpayOrderId: order.id,
+            expiresAt: requestedExpiry,
+          },
+        });
+        return { link, order, reused: false };
+      }, { maxWait: 10000, timeout: 20000 });
 
       return sendSuccess(
         res,
-        { ...link, publicPath: `/pay/${token}`, razorpayOrder: rzpOrder },
-        'Razorpay test payment link created.',
-        201
+        {
+          ...result.link,
+          publicPath: `/pay/${result.link.token}`,
+          publicUrl: new URL(`/pay/${result.link.token}`, env.APP_URL).toString(),
+          razorpayOrder: result.order,
+          razorpayKeyId: publicKeyId,
+          reused: result.reused,
+        },
+        result.reused ? 'Existing Razorpay Test Mode payment link reused.' : 'Razorpay Test Mode payment link created.',
+        result.reused ? 200 : 201
       );
     } catch (err) {
       next(err);
     }
   }
 );
+
+financeRouter.post(
+  '/payment-links/:id/send',
+  requireRoles(UserRole.ERP_ADMIN, UserRole.FINANCE_OFFICER),
+  async (req, res, next) => {
+    try {
+      const result = await sendPaymentLinkEmail(
+        String(req.params.id),
+        req.auth!.organizationId,
+        req.auth!.userId,
+        'SEND',
+        getEmailRequestKey(req.headers['idempotency-key'])
+      );
+      return sendSuccess(res, result, 'Payment link email send requested.');
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+financeRouter.post(
+  '/payment-links/:id/resend',
+  requireRoles(UserRole.ERP_ADMIN, UserRole.FINANCE_OFFICER),
+  async (req, res, next) => {
+    try {
+      const result = await sendPaymentLinkEmail(
+        String(req.params.id),
+        req.auth!.organizationId,
+        req.auth!.userId,
+        'RESEND',
+        getEmailRequestKey(req.headers['idempotency-key'])
+      );
+      return sendSuccess(res, result, 'Payment link resend requested.');
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+async function sendPaymentLinkEmail(
+  paymentLinkId: string,
+  organizationId: string,
+  requestedByUserId: string,
+  action: 'SEND' | 'RESEND',
+  requestKey: string
+) {
+  const link = await prisma.paymentLink.findFirst({
+    where: { id: paymentLinkId, organizationId },
+    include: {
+      salesInvoice: {
+        select: {
+          invoiceNumber: true,
+          outstandingPaise: true,
+          customer: { select: { email: true } },
+        },
+      },
+    },
+  });
+  if (!link) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Payment link not found.');
+  if (
+    link.status !== 'ACTIVE' ||
+    link.expiresAt <= new Date() ||
+    link.amountPaise > link.salesInvoice.outstandingPaise
+  ) {
+    throw new AppError(409, ERROR_CODES.INVALID_STATE_TRANSITION, 'This payment link is no longer payable.');
+  }
+  const recipient = link.salesInvoice.customer.email.trim();
+  if (!recipient) {
+    throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'The customer does not have an email address configured.');
+  }
+  const latestDelivery = await prisma.emailDeliveryLog.findFirst({
+    where: { organizationId, relatedRecordId: link.id, eventType: 'PAYMENT_LINK' },
+    orderBy: { createdAt: 'desc' },
+    select: { status: true },
+  });
+  if (latestDelivery?.status === 'SENDING') {
+    throw new AppError(
+      409,
+      ERROR_CODES.INVALID_STATE_TRANSITION,
+      'The previous email delivery outcome is uncertain. Verify delivery before trying again.'
+    );
+  }
+  if (
+    action === 'SEND' &&
+    (latestDelivery?.status === 'ACCEPTED' || latestDelivery?.status === 'DELIVERED')
+  ) {
+    throw new AppError(
+      409,
+      ERROR_CODES.INVALID_STATE_TRANSITION,
+      'This payment link was already sent. Use the resend action to send it again.'
+    );
+  }
+  if (link.customerEmail !== recipient) {
+    await prisma.paymentLink.update({ where: { id: link.id }, data: { customerEmail: recipient } });
+  }
+
+  const publicUrl = new URL(`/pay/${link.token}`, env.APP_URL).toString();
+  const safeInvoiceNumber = escapeHtml(link.salesInvoice.invoiceNumber);
+  const safePublicUrl = escapeHtml(publicUrl);
+  const delivery = await sendTransactionalEmail({
+    organizationId,
+    requestedByUserId,
+    idempotencyKey: `payment-link:${link.id}:${action}:${requestKey}`,
+    eventType: 'PAYMENT_LINK',
+    recipient,
+    templateName: 'payment-link',
+    subject: `Payment link for invoice ${link.salesInvoice.invoiceNumber}`,
+    relatedRecordId: link.id,
+    htmlContent: `<p>Please use the secure link below to pay invoice ${safeInvoiceNumber}.</p><p><a href="${safePublicUrl}">Open payment link</a></p>`,
+  });
+  return {
+    paymentLinkId: link.id,
+    recipient,
+    publicUrl,
+    action,
+    status: delivery.status,
+    error: delivery.error,
+    sentAt: new Date().toISOString(),
+  };
+}
+
+function getEmailRequestKey(header: string | string[] | undefined): string {
+  if (typeof header === 'string' && header.trim()) return header.trim();
+  return randomUUID();
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => {
+    const entities: Record<string, string> = {
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    };
+    return entities[character]!;
+  });
+}
 
 // ============================================================================
 // CREDIT NOTES, PERIODS, BUDGETS, RECONCILIATION

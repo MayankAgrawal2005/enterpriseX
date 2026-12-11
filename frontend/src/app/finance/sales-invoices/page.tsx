@@ -17,6 +17,17 @@ interface SalesInvItem {
   status: string;
   customer: { name: string; email: string };
   salesOrder: { orderNumber: string };
+  paymentLinks: Array<{
+    id: string;
+    token: string;
+    amountPaise: number;
+    customerEmail: string;
+    status: string;
+    expiresAt: string;
+    paidAt: string | null;
+    latestEmailStatus: string | null;
+    latestEmailAt: string | null;
+  }>;
 }
 
 export default function SalesInvoicesPage() {
@@ -32,6 +43,7 @@ export default function SalesInvoicesPage() {
 
   const [showAdd, setShowAdd] = useState(false);
   const [salesOrderId, setSalesOrderId] = useState('');
+  const [busyAction, setBusyAction] = useState<string | null>(null);
 
   async function generate(e: React.FormEvent) {
     e.preventDefault();
@@ -50,19 +62,56 @@ export default function SalesInvoicesPage() {
   }
 
   async function createPayLink(inv: SalesInvItem) {
+    setBusyAction(`create:${inv.id}`);
     try {
-      const res = await apiFetch<{ publicPath: string }>('/finance/payment-links', {
+      const res = await apiFetch<{ publicPath: string; reused: boolean }>('/finance/payment-links', {
         method: 'POST',
         body: JSON.stringify({
           salesInvoiceId: inv.id,
           amountPaise: inv.outstandingPaise,
-          customerEmail: inv.customer.email,
           expiresAt: new Date(Date.now() + 7 * 86400000).toISOString(),
         }),
       });
-      toast.success(`Payment Link created: ${res.publicPath}`);
+      await qc.invalidateQueries({ queryKey: QUERY_KEYS.salesInvoices });
+      toast.success(res.reused ? 'Existing active payment link reused.' : 'Payment link created.');
     } catch (err) {
       toast.error(err instanceof ApiClientError ? err.message : 'Failed to create payment link.');
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function copyPaymentLink(token: string) {
+    const url = getPublicPaymentUrl(token);
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success('Payment link copied.');
+    } catch {
+      toast.error('Could not copy the payment link. Open it and copy the URL manually.');
+    }
+  }
+
+  async function emailPaymentLink(link: SalesInvItem['paymentLinks'][number], action: 'send' | 'resend') {
+    const actionKey = `${action}:${link.id}`;
+    setBusyAction(actionKey);
+    try {
+      const result = await apiFetch<{ status: string; recipient: string; error?: string }>(
+        `/finance/payment-links/${link.id}/${action}`,
+        {
+          method: 'POST',
+          headers: { 'Idempotency-Key': `${link.id}:${action}:${crypto.randomUUID()}` },
+        }
+      );
+      await qc.invalidateQueries({ queryKey: QUERY_KEYS.salesInvoices });
+      if (result.status === 'ACCEPTED' || result.status === 'DELIVERED') {
+        toast.success(`Payment link ${action === 'send' ? 'sent' : 'resent'} to ${result.recipient}.`);
+      } else {
+        toast.error(`Email status: ${result.status}${result.error ? ` — ${result.error}` : ''}`);
+      }
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Failed to send the payment link.');
+    } finally {
+      setBusyAction(null);
     }
   }
 
@@ -106,10 +155,58 @@ export default function SalesInvoicesPage() {
                   <td className="p-3">{formatINR(inv.paidPaise)}</td>
                   <td className="p-3 font-medium">{formatINR(inv.outstandingPaise)}</td>
                   <td className="p-3"><StatusPill status={inv.status} /></td>
-                  <td className="p-3 space-x-2 text-xs">
-                    <a href={`/api/v1/finance/sales-invoices/${inv.id}/pdf`} target="_blank" rel="noreferrer" className="text-[#24465F] hover:underline">PDF</a>
-                    {inv.outstandingPaise > 0 && (
-                      <button onClick={() => createPayLink(inv)} className="text-[#287D64] font-semibold hover:underline">Create Payment Link</button>
+                  <td className="p-3 text-xs">
+                    <div className="flex flex-wrap gap-3">
+                      <a href={`/api/v1/finance/sales-invoices/${inv.id}/pdf`} target="_blank" rel="noreferrer" className="text-[#24465F] hover:underline">PDF</a>
+                      {inv.outstandingPaise > 0 && (
+                        <button
+                          onClick={() => void createPayLink(inv)}
+                          disabled={busyAction === `create:${inv.id}`}
+                          className="text-[#287D64] font-semibold hover:underline disabled:opacity-60"
+                        >
+                          {busyAction === `create:${inv.id}` ? 'Creating Payment Link...' : 'Create Payment Link'}
+                        </button>
+                      )}
+                    </div>
+                    {inv.paymentLinks.length > 0 && (
+                      <div className="mt-3 min-w-[250px] space-y-3">
+                        {inv.paymentLinks.map((link) => {
+                          const publicUrl = getPublicPaymentUrl(link.token);
+                          const emailAction = link.latestEmailStatus ? 'resend' : 'send';
+                          return (
+                            <div key={link.id} className="rounded-lg border border-[#E4E0D6] p-3 space-y-2">
+                              <div className="flex flex-wrap gap-3 font-medium">
+                                <a href={publicUrl} target="_blank" rel="noreferrer" className="text-[#24465F] hover:underline">
+                                  Open Payment Link
+                                </a>
+                                <button onClick={() => void copyPaymentLink(link.token)} className="text-[#24465F] hover:underline">
+                                  Copy Payment Link
+                                </button>
+                              </div>
+                              <div className="space-y-1 text-[#64748B]">
+                                <div>Payment status: {link.status}</div>
+                                <div>Expires: {new Date(link.expiresAt).toLocaleString()}</div>
+                                <div>Recipient: {link.customerEmail}</div>
+                                <div>Email status: {link.latestEmailStatus ?? 'Not sent'}</div>
+                                {link.latestEmailAt && (
+                                  <div>Last email action: {new Date(link.latestEmailAt).toLocaleString()}</div>
+                                )}
+                              </div>
+                              {link.status === 'ACTIVE' && (
+                                <button
+                                  onClick={() => void emailPaymentLink(link, emailAction)}
+                                  disabled={busyAction === `${emailAction}:${link.id}`}
+                                  className="text-[#287D64] font-semibold hover:underline disabled:opacity-60"
+                                >
+                                  {busyAction === `${emailAction}:${link.id}`
+                                    ? `${emailAction === 'send' ? 'Sending' : 'Resending'} Payment Link...`
+                                    : `${emailAction === 'send' ? 'Send' : 'Resend'} Payment Link`}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     )}
                   </td>
                 </tr>
@@ -121,4 +218,9 @@ export default function SalesInvoicesPage() {
       </div>
     </AppShell>
   );
+}
+
+function getPublicPaymentUrl(token: string): string {
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || window.location.origin;
+  return new URL(`/pay/${token}`, appUrl).toString();
 }

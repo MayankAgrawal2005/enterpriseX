@@ -4,6 +4,7 @@ import { EmailDeliveryStatus } from '@prisma/client';
 
 export interface SendEmailInput {
   organizationId: string;
+  requestedByUserId?: string;
   eventType: string;
   recipient: string;
   templateName: string;
@@ -34,6 +35,7 @@ export async function sendTransactionalEmail(input: SendEmailInput): Promise<{
           },
           create: {
             organizationId: input.organizationId,
+            requestedByUserId: input.requestedByUserId,
             idempotencyKey: input.idempotencyKey,
             eventType: input.eventType,
             recipient: input.recipient,
@@ -48,6 +50,7 @@ export async function sendTransactionalEmail(input: SendEmailInput): Promise<{
       : await prisma.emailDeliveryLog.create({
         data: {
           organizationId: input.organizationId,
+          requestedByUserId: input.requestedByUserId,
           eventType: input.eventType,
           recipient: input.recipient,
           templateName: input.templateName,
