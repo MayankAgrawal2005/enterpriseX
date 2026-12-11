@@ -53,5 +53,6 @@ This file records the consolidated bug fixes, functional completions, and verifi
 - `npm run test:frontend` — passed (3 tests).
 - `npm run prisma:generate --workspace=backend` and Prisma schema validation — passed.
 - `npm audit` — passed (0 vulnerabilities).
-- Isolated PostgreSQL integration tests could not execute: `npm test --workspace=backend -- tests/erp.integration.test.ts` failed during seed setup because the isolated test database at `localhost:5433` was unavailable (six tests skipped). New cumulative-return regression cases are included in `backend/tests/erp.integration.test.ts` but remain unverified until that DB is available.
-- Manual testing, the demonstration video, real provider email delivery, production migration and deployment remain pending. No production database was reset, seeded or modified.
+- Isolated PostgreSQL integration tests — passed (6 tests) against a fresh local test database after applying all six Prisma migrations.
+- Production `prisma migrate deploy` — applied the three pending additive migrations; follow-up migration status reported the schema up to date. The application schema was backed up and restored locally for validation, and the production preservation checks remained unchanged.
+- Manual testing, the demonstration video and real provider email delivery remain pending; no vendor email was sent. Production data was not reset or seeded.
