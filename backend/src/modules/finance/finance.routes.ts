@@ -883,7 +883,6 @@ financeRouter.get('/sales-invoices', async (req, res, next) => {
           lines: { include: { product: { select: { sku: true, name: true } } } },
           paymentLinks: {
             orderBy: { createdAt: 'desc' },
-            take: 5,
             select: {
               id: true,
               token: true,

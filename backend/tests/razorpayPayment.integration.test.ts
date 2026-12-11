@@ -280,6 +280,26 @@ describeDb('Razorpay invoice settlement (isolated local test DB)', () => {
     );
   });
 
+  it('returns all payment links so older invoice links remain available in history', async () => {
+    const invoice = await createInvoice();
+    const links = await Promise.all(
+      Array.from({ length: 6 }, () => createLink(invoice.id, 1000))
+    );
+
+    const response = await request(app)
+      .get('/api/v1/finance/sales-invoices?pageSize=50')
+      .set('Cookie', financeCookie);
+
+    expect(response.status).toBe(200);
+    const listedInvoice = response.body.data.items.find(
+      (item: { id: string }) => item.id === invoice.id
+    );
+    expect(listedInvoice.paymentLinks.map((link: { id: string }) => link.id)).toEqual(
+      expect.arrayContaining(links.map((link) => link.id))
+    );
+    expect(listedInvoice.paymentLinks).toHaveLength(6);
+  });
+
   it('rejects invalid signatures and prevents expired or already-settled links from being paid', async () => {
     const expiredInvoice = await createInvoice();
     const expiredLink = await createLink(expiredInvoice.id, 472500, {
