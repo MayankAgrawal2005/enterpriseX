@@ -51,6 +51,7 @@ export default function AssistantPage() {
   const [input, setInput] = useState('');
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
   const [runningAgent, setRunningAgent] = useState(false);
 
   const { data: status } = useQuery({
@@ -73,8 +74,9 @@ export default function AssistantPage() {
 
   async function sendMessage(text?: string) {
     const msg = (text ?? input).trim();
-    if (!msg) return;
+    if (!msg || sending) return;
     setSending(true);
+    setPendingQuestion(text ? msg : null);
     try {
       const res = await apiFetch<{ conversationId: string }>('/ai/chat', {
         method: 'POST',
@@ -87,6 +89,7 @@ export default function AssistantPage() {
       toast.error(err instanceof ApiClientError ? err.message : 'AI request failed.');
     } finally {
       setSending(false);
+      setPendingQuestion(null);
     }
   }
 
@@ -151,9 +154,11 @@ export default function AssistantPage() {
               <button
                 key={q}
                 onClick={() => sendMessage(q)}
-                className="text-xs px-2.5 py-1 rounded-full bg-[#F7F4EB] border border-[#E4E0D6] hover:bg-[#EFEADF]"
+                disabled={sending}
+                aria-busy={pendingQuestion === q}
+                className="text-xs px-2.5 py-1 rounded-full bg-[#F7F4EB] border border-[#E4E0D6] hover:bg-[#EFEADF] disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {q}
+                {pendingQuestion === q ? 'Loading answer...' : q}
               </button>
             ))}
           </div>
@@ -190,6 +195,16 @@ export default function AssistantPage() {
                 </div>
               ))
             )}
+            {sending && (
+              <div role="status" aria-live="polite" className="flex items-center gap-2 text-sm text-[#64748B]">
+                <span className="inline-flex gap-1" aria-hidden="true">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#287D64] animate-pulse" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#287D64] animate-pulse [animation-delay:150ms]" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#287D64] animate-pulse [animation-delay:300ms]" />
+                </span>
+                EnterpriseX is preparing a response...
+              </div>
+            )}
           </div>
 
           <form
@@ -202,11 +217,13 @@ export default function AssistantPage() {
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              disabled={sending}
+              aria-label="Message EnterpriseX Assistant"
               placeholder="Ask EnterpriseX Assistant..."
               className="flex-1 px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm"
             />
-            <button disabled={sending} type="submit" className="ex-btn-primary px-4 py-2 text-sm font-medium inline-flex items-center gap-1.5">
-              <Send className="h-4 w-4" /> Send
+            <button disabled={sending || !input.trim()} type="submit" className="ex-btn-primary px-4 py-2 text-sm font-medium inline-flex items-center gap-1.5">
+              <Send className="h-4 w-4" /> {sending ? 'Sending...' : 'Send'}
             </button>
           </form>
         </div>

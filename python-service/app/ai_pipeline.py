@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from decimal import Decimal
 from typing import Dict, List, Optional
 import httpx
 from pydantic import BaseModel
@@ -68,6 +69,30 @@ def generate_grounded_mock_answer(req: AiAnswerRequest) -> dict:
     low = req.context_summary.get("low_stock_count", 0)
     pos = req.context_summary.get("pending_po_count", 0)
     apps = req.context_summary.get("pending_approvals_count", 0)
+    financial_keys = (
+        "cash_and_bank_paise",
+        "receivables_paise",
+        "payables_paise",
+        "total_assets_paise",
+        "total_liabilities_paise",
+        "total_equity_paise",
+        "net_revenue_paise",
+        "cogs_paise",
+        "gross_profit_paise",
+        "operating_expenses_paise",
+        "net_profit_paise",
+    )
+    financial_summary = {
+        key: req.context_summary[key]
+        for key in financial_keys
+        if key in req.context_summary
+    }
+
+    def format_financial_context() -> str:
+        return "; ".join(
+            f"{key.removesuffix('_paise').replace('_', ' ')}: ₹{Decimal(value) / Decimal(100):,.2f}"
+            for key, value in financial_summary.items()
+        ) or "not available"
 
     if provider == "openai_compatible":
         base_url = os.getenv("AI_BASE_URL", "").rstrip("/")
@@ -90,7 +115,9 @@ def generate_grounded_mock_answer(req: AiAnswerRequest) -> dict:
                             "content": (
                                 f"You are the EnterpriseX ERP Assistant. User role: {req.role}. "
                                 f"Authorized summary: {low} low-stock item(s), {pos} pending PO(s), "
-                                f"{apps} pending approval(s). Never invent monetary totals."
+                                f"{apps} pending approval(s). Authorized financial summary: "
+                                f"{format_financial_context()}. Never invent monetary totals or disclose "
+                                "information outside the supplied role scope."
                             ),
                         },
                         {"role": "user", "content": req.question},
@@ -106,7 +133,8 @@ def generate_grounded_mock_answer(req: AiAnswerRequest) -> dict:
         "answer": (
             f"[Mock AI Mode] Authorized summary for {req.role}: "
             f"{low} low-stock item(s), {pos} pending purchase order(s), "
-            f"and {apps} pending approval(s)."
+            f"and {apps} pending approval(s). Authorized financial summary: "
+            f"{format_financial_context()}."
         ),
         "citations": [],
         "provider": "mock",

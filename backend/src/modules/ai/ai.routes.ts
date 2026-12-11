@@ -12,9 +12,55 @@ import {
   startReplenishmentAgentRun,
 } from './agent.service';
 import { callPythonService } from '../../integrations/pythonClient';
+import {
+  calculateFinancialSnapshot,
+  canViewCompanyFinancialContext,
+  formatFinancialSnapshot,
+  isFinancialContextQuestion,
+  type FinancialSnapshot,
+} from './financialContext';
 
 export const aiRouter = Router();
 aiRouter.use(authenticate);
+
+async function loadFinancialContext(organizationId: string): Promise<FinancialSnapshot> {
+  const [accounts, postedTotals, receivables, payables] = await Promise.all([
+    prisma.account.findMany({
+      where: { organizationId },
+      select: { id: true, code: true, name: true, accountType: true },
+    }),
+    prisma.journalLine.groupBy({
+      by: ['accountId'],
+      where: { journalEntry: { organizationId, status: 'POSTED' } },
+      _sum: { debitPaise: true, creditPaise: true },
+    }),
+    prisma.salesInvoice.aggregate({
+      where: {
+        organizationId,
+        status: { in: ['POSTED', 'SENT', 'PARTIALLY_PAID'] },
+      },
+      _sum: { outstandingPaise: true },
+    }),
+    prisma.vendorInvoice.aggregate({
+      where: {
+        organizationId,
+        status: { in: ['POSTED', 'PARTIALLY_PAID'] },
+      },
+      _sum: { outstandingPaise: true },
+    }),
+  ]);
+
+  return calculateFinancialSnapshot(
+    accounts,
+    postedTotals.map((row) => ({
+      accountId: row.accountId,
+      debitPaise: row._sum.debitPaise,
+      creditPaise: row._sum.creditPaise,
+    })),
+    receivables._sum.outstandingPaise ?? 0,
+    payables._sum.outstandingPaise ?? 0
+  );
+}
 
 const INJECTION_PATTERNS = [
   /ignore previous instructions/i,
@@ -111,8 +157,15 @@ aiRouter.post('/chat', aiRateLimiter, async (req, res, next) => {
         take: 10,
       }),
       prisma.salesInvoice.findMany({
-        where: { organizationId: orgId, status: { in: ['POSTED', 'SENT', 'PARTIALLY_PAID'] } },
-        include: { customer: true },
+        where: {
+          organizationId: orgId,
+          status: { in: ['POSTED', 'SENT', 'PARTIALLY_PAID'] },
+          ...(req.auth!.role === UserRole.SALES_USER
+            ? { salesOrder: { is: { salesRepUserId: req.auth!.userId } } }
+            : {}),
+          ...(body.message.toLowerCase().includes('overdue') ? { dueDate: { lt: new Date() } } : {}),
+        },
+        include: { customer: true, salesOrder: { select: { salesRepUserId: true } } },
         take: 10,
       }),
       prisma.approvalRequest.findMany({
@@ -128,6 +181,13 @@ aiRouter.post('/chat', aiRateLimiter, async (req, res, next) => {
     const citations: string[] = [];
     let answer = '';
     const q = body.message.toLowerCase();
+    let financialContextPromise: Promise<FinancialSnapshot> | undefined;
+    const getFinancialContext = () => {
+      if (!financialContextPromise) {
+        financialContextPromise = loadFinancialContext(orgId);
+      }
+      return financialContextPromise;
+    };
 
     if (q.includes('low stock') || q.includes('reorder') || q.includes('replenish')) {
       if (lowStockItems.length === 0) {
@@ -174,7 +234,11 @@ aiRouter.post('/chat', aiRateLimiter, async (req, res, next) => {
                 })
                 .join('\n');
       }
-    } else if (q.includes('invoice') || q.includes('receivable') || q.includes('overdue')) {
+    } else if (
+      q.includes('invoice') ||
+      q.includes('overdue') ||
+      (q.includes('receivable') && /\b(list|which|specific|details)\b/i.test(q))
+    ) {
       if (req.auth!.role === UserRole.WAREHOUSE_OPERATOR) {
         answer = 'Financial invoice details are restricted for Warehouse Operators.';
       } else {
@@ -189,7 +253,33 @@ aiRouter.post('/chat', aiRateLimiter, async (req, res, next) => {
                 })
                 .join('\n');
       }
+    } else if (isFinancialContextQuestion(q)) {
+      if (!canViewCompanyFinancialContext(req.auth!.role)) {
+        answer = 'Company-wide financial summaries are not available for your role.';
+      } else {
+        const context = await getFinancialContext();
+        answer = `Current authorized financial snapshot from posted ERP records:\n${formatFinancialSnapshot(context)}`;
+        citations.push('Posted general ledger', 'Open sales and vendor invoices');
+      }
     } else {
+      const financialContext = canViewCompanyFinancialContext(req.auth!.role)
+        ? await getFinancialContext()
+        : undefined;
+      const financialSummary = financialContext
+        ? {
+            cash_and_bank_paise: financialContext.cashAndBankPaise,
+            receivables_paise: financialContext.receivablesPaise,
+            payables_paise: financialContext.payablesPaise,
+            total_assets_paise: financialContext.totalAssetsPaise,
+            total_liabilities_paise: financialContext.totalLiabilitiesPaise,
+            total_equity_paise: financialContext.totalEquityPaise,
+            net_revenue_paise: financialContext.netRevenuePaise,
+            cogs_paise: financialContext.cogsPaise,
+            gross_profit_paise: financialContext.grossProfitPaise,
+            operating_expenses_paise: financialContext.operatingExpensesPaise,
+            net_profit_paise: financialContext.netProfitPaise,
+          }
+        : {};
       const pyAi = await callPythonService<{ answer: string; citations: string[] }>(
         '/internal/v1/ai/answer',
         {
@@ -200,6 +290,7 @@ aiRouter.post('/chat', aiRateLimiter, async (req, res, next) => {
             low_stock_count: lowStockItems.length,
             pending_po_count: pendingPOs.length,
             pending_approvals_count: pendingApprovals.length,
+            ...financialSummary,
           },
         },
         res.locals.requestId as string
@@ -221,7 +312,7 @@ aiRouter.post('/chat', aiRateLimiter, async (req, res, next) => {
               messages: [
                 {
                   role: 'system',
-                  content: `You are the EnterpriseX ERP Assistant. User role: ${req.auth!.role}. Grounded authorized counts: low_stock=${lowStockItems.length}, pending_pos=${pendingPOs.length}, pending_approvals=${pendingApprovals.length}. Never invent monetary totals.`,
+                  content: `You are the EnterpriseX ERP Assistant. User role: ${req.auth!.role}. Grounded authorized counts: low_stock=${lowStockItems.length}, pending_pos=${pendingPOs.length}, pending_approvals=${pendingApprovals.length}. Authorized financial context: ${financialContext ? formatFinancialSnapshot(financialContext) : 'not available for this role'}. Never invent monetary totals or disclose data outside the supplied role scope.`,
                 },
                 { role: 'user', content: body.message },
               ],

@@ -63,7 +63,7 @@ function NewSalesOrderForm() {
     orderedQuantity: '5',
     unitPrice: '',
   });
-  const [submitting, setSubmitting] = useState(false);
+  const [submitting, setSubmitting] = useState<'draft' | 'approval' | null>(null);
   const stockableOptions = getStockableProductOptions(products?.items ?? []);
   const selectedOption = stockableOptions.find((option) => option.key === `${form.productId}:${form.variantId}`);
   const selectedSellingPricePaise = selectedOption?.sellingPricePaise;
@@ -85,7 +85,8 @@ function NewSalesOrderForm() {
   }, [selectedSellingPricePaise, form.unitPrice]);
 
   async function submit(submitForApproval: boolean) {
-    setSubmitting(true);
+    if (submitting) return;
+    setSubmitting(submitForApproval ? 'approval' : 'draft');
     try {
       await apiFetch('/sales/orders', {
         method: 'POST',
@@ -106,30 +107,40 @@ function NewSalesOrderForm() {
     } catch (err) {
       toast.error(err instanceof ApiClientError ? err.message : 'Failed to create Sales Order.');
     } finally {
-      setSubmitting(false);
+      setSubmitting(null);
     }
   }
 
   return (
     <div className="ex-card p-6 max-w-4xl space-y-4">
       <div className="grid sm:grid-cols-2 gap-4">
-        <select value={form.customerId} onChange={(e) => setForm({ ...form, customerId: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
-          <option value="">Select Customer</option>
-          {(customers?.items ?? []).map((c) => <option key={c.id} value={c.id}>{c.code} — {c.name}</option>)}
-        </select>
-        <select value={form.warehouseId} onChange={(e) => setForm({ ...form, warehouseId: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
-          <option value="">Select Fulfillment Warehouse</option>
-          {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-        </select>
-        <select value={form.branchId} onChange={(e) => setForm({ ...form, branchId: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
-          <option value="">Select Branch</option>
-          {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-        </select>
-        <select value={form.departmentId} onChange={(e) => setForm({ ...form, departmentId: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
-          <option value="">Select Department</option>
-          {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-        </select>
-        <input type="date" value={form.expectedDeliveryDate} onChange={(e) => setForm({ ...form, expectedDeliveryDate: e.target.value })} className="px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" />
+        <label className="text-xs font-medium">Customer
+          <select value={form.customerId} onChange={(e) => setForm({ ...form, customerId: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
+            <option value="">Select Customer</option>
+            {(customers?.items ?? []).map((c) => <option key={c.id} value={c.id}>{c.code} — {c.name}</option>)}
+          </select>
+        </label>
+        <label className="text-xs font-medium">Fulfillment Warehouse
+          <select value={form.warehouseId} onChange={(e) => setForm({ ...form, warehouseId: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
+            <option value="">Select Warehouse</option>
+            {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+          </select>
+        </label>
+        <label className="text-xs font-medium">Branch
+          <select value={form.branchId} onChange={(e) => setForm({ ...form, branchId: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
+            <option value="">Select Branch</option>
+            {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+          </select>
+        </label>
+        <label className="text-xs font-medium">Department
+          <select value={form.departmentId} onChange={(e) => setForm({ ...form, departmentId: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required>
+            <option value="">Select Department</option>
+            {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+          </select>
+        </label>
+        <label className="text-xs font-medium">Expected Delivery Date
+          <input type="date" value={form.expectedDeliveryDate} onChange={(e) => setForm({ ...form, expectedDeliveryDate: e.target.value })} className="mt-1 w-full px-3 py-2 rounded-lg border border-[#E4E0D6] text-sm" required />
+        </label>
       </div>
       <div className="border-t border-[#E4E0D6] pt-4 grid sm:grid-cols-4 gap-3">
         <StockableProductSelect
@@ -159,9 +170,11 @@ function NewSalesOrderForm() {
         </label>
       </div>
       <div className="flex gap-3">
-        <button disabled={submitting} onClick={() => submit(false)} className="px-4 py-2 text-sm rounded-lg border border-[#E4E0D6]">Save Draft</button>
-        <button disabled={submitting} onClick={() => submit(true)} className="ex-btn-primary px-5 py-2 text-sm font-medium">
-          {submitting ? 'Submitting...' : 'Submit for Approval'}
+        <button disabled={Boolean(submitting)} onClick={() => submit(false)} className="px-4 py-2 text-sm rounded-lg border border-[#E4E0D6] disabled:opacity-50">
+          {submitting === 'draft' ? 'Saving Draft...' : 'Save Draft'}
+        </button>
+        <button disabled={Boolean(submitting)} onClick={() => submit(true)} className="ex-btn-primary px-5 py-2 text-sm font-medium disabled:opacity-50">
+          {submitting === 'approval' ? 'Submitting for Approval...' : 'Submit for Approval'}
         </button>
       </div>
     </div>

@@ -1,6 +1,7 @@
 from decimal import Decimal
 from fastapi.testclient import TestClient
 from app.main import app, INTERNAL_TOKEN
+from app.ai_pipeline import AiAnswerRequest, generate_grounded_mock_answer
 
 client = TestClient(app)
 HEADERS = {"X-Internal-Token": INTERNAL_TOKEN}
@@ -125,3 +126,24 @@ def test_ai_retrieve_tenant_and_role_isolation():
         json={"organization_id": "org-1", "role": "SALES_USER", "query": "balance secret", "documents": docs},
     )
     assert res.json()["documents"] == []
+
+
+def test_ai_answer_uses_authorized_financial_context(monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER", "mock")
+    answer = generate_grounded_mock_answer(
+        AiAnswerRequest(
+            question="Summarize finances",
+            role="FINANCE_OFFICER",
+            organization_id="org-1",
+            context_summary={
+                "low_stock_count": 1,
+                "pending_po_count": 2,
+                "pending_approvals_count": 3,
+                "cash_and_bank_paise": 20000000,
+                "receivables_paise": 472500,
+            },
+        )
+    )
+
+    assert "cash and bank: ₹200,000.00" in answer["answer"]
+    assert "receivables: ₹4,725.00" in answer["answer"]

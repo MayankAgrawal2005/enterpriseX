@@ -29,6 +29,23 @@ import { resolveStockableProduct } from '../../utils/stockableProduct';
 export const salesRouter = Router();
 salesRouter.use(authenticate);
 
+async function lockSalesOrder(
+  tx: Prisma.TransactionClient,
+  salesOrderId: string,
+  organizationId: string
+): Promise<void> {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id"
+    FROM "SalesOrder"
+    WHERE "id" = ${salesOrderId}::uuid
+      AND "organizationId" = ${organizationId}::uuid
+    FOR UPDATE
+  `;
+  if (rows.length === 0) {
+    throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Sales order not found.');
+  }
+}
+
 // ============================================================================
 // QUOTATIONS
 // ============================================================================
@@ -637,6 +654,147 @@ salesRouter.post(
   }
 );
 
+salesRouter.post(
+  '/orders/:id/cancel',
+  requireRoles(UserRole.ERP_ADMIN, UserRole.SALES_USER),
+  async (req, res, next) => {
+    try {
+      const { reason } = z.object({ reason: z.string().trim().min(5).max(500) }).parse(req.body);
+      const cancelled = await prisma.$transaction(async (tx) => {
+        const orderId = String(req.params.id);
+        await lockSalesOrder(tx, orderId, req.auth!.organizationId);
+        const order = await tx.salesOrder.findFirst({
+          where: { id: orderId, organizationId: req.auth!.organizationId },
+          include: { lines: true },
+        });
+        if (!order) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Sales order not found.');
+        if (req.auth!.role === UserRole.SALES_USER && order.salesRepUserId !== req.auth!.userId) {
+          throw new AppError(403, ERROR_CODES.FORBIDDEN, 'You can only cancel your own sales orders.');
+        }
+        const cancellableStatuses: SalesOrderStatus[] = [
+          SalesOrderStatus.DRAFT,
+          SalesOrderStatus.PENDING_APPROVAL,
+          SalesOrderStatus.APPROVED,
+          SalesOrderStatus.CONFIRMED,
+        ];
+        if (!cancellableStatuses.includes(order.status)) {
+          throw new AppError(409, ERROR_CODES.INVALID_STATE_TRANSITION, 'Only unfulfilled sales orders can be cancelled.');
+        }
+
+        const [committedShipment, invoiceCount, returnCount] = await Promise.all([
+          tx.shipment.findFirst({
+            where: {
+              salesOrderId: order.id,
+              status: { notIn: [ShipmentStatus.DRAFT, ShipmentStatus.CANCELLED] },
+            },
+            select: { id: true },
+          }),
+          tx.salesInvoice.count({ where: { organizationId: order.organizationId, salesOrderId: order.id } }),
+          tx.salesReturn.count({ where: { organizationId: order.organizationId, salesOrderId: order.id } }),
+        ]);
+        if (
+          committedShipment ||
+          invoiceCount > 0 ||
+          returnCount > 0 ||
+          order.lines.some((line) => Number(line.dispatchedQuantity) > 0)
+        ) {
+          throw new AppError(409, ERROR_CODES.INVALID_STATE_TRANSITION, 'Sales orders with dispatch, invoice, or return history cannot be cancelled.');
+        }
+
+        const activeReservations = await tx.stockReservation.findMany({
+          where: {
+            organizationId: order.organizationId,
+            salesOrderId: order.id,
+            status: 'ACTIVE',
+          },
+        });
+        for (const reservation of activeReservations) {
+          const released = await tx.inventoryBalance.updateMany({
+            where: {
+              organizationId: reservation.organizationId,
+              productId: reservation.productId,
+              variantId: reservation.variantId,
+              warehouseId: reservation.warehouseId,
+              reservedQuantity: { gte: reservation.quantity },
+            },
+            data: { reservedQuantity: { decrement: reservation.quantity } },
+          });
+          if (released.count !== 1) {
+            throw new AppError(409, ERROR_CODES.CONFLICT, 'The reserved inventory no longer matches this order; cancellation was not applied.');
+          }
+          await tx.stockReservation.update({
+            where: { id: reservation.id },
+            data: { status: 'RELEASED' },
+          });
+        }
+
+        const draftShipments = await tx.shipment.findMany({
+          where: { organizationId: order.organizationId, salesOrderId: order.id, status: ShipmentStatus.DRAFT },
+          select: { id: true, shipmentNumber: true },
+        });
+        for (const shipment of draftShipments) {
+          await tx.shipment.update({
+            where: { id: shipment.id },
+            data: { status: ShipmentStatus.CANCELLED, version: { increment: 1 } },
+          });
+          await recordAuditEvent(tx, {
+            organizationId: order.organizationId,
+            actorUserId: req.auth!.userId,
+            actorRole: req.auth!.role,
+            action: 'SHIPMENT_CANCELLED',
+            module: 'SALES',
+            entityType: 'Shipment',
+            entityId: shipment.id,
+            entityReference: shipment.shipmentNumber,
+            reason,
+            requestId: res.locals.requestId as string,
+          });
+        }
+
+        await tx.fulfillment.updateMany({
+          where: { organizationId: order.organizationId, salesOrderId: order.id, status: { not: FulfillmentStatus.CANCELLED } },
+          data: { status: FulfillmentStatus.CANCELLED },
+        });
+        await tx.approvalRequest.updateMany({
+          where: {
+            organizationId: order.organizationId,
+            entityId: order.id,
+            transactionType: ApprovalTransactionType.SALES_ORDER,
+            status: 'PENDING',
+          },
+          data: { status: 'CANCELLED', version: { increment: 1 } },
+        });
+        const update = await tx.salesOrder.updateMany({
+          where: { id: order.id, organizationId: order.organizationId, status: order.status, version: order.version },
+          data: { status: SalesOrderStatus.CANCELLED, version: { increment: 1 } },
+        });
+        if (update.count !== 1) {
+          throw new AppError(409, ERROR_CODES.CONFLICT, 'Sales order changed before cancellation could be completed.');
+        }
+        await recordAuditEvent(tx, {
+          organizationId: order.organizationId,
+          actorUserId: req.auth!.userId,
+          actorRole: req.auth!.role,
+          action: 'SALES_ORDER_CANCELLED',
+          module: 'SALES',
+          entityType: 'SalesOrder',
+          entityId: order.id,
+          entityReference: order.orderNumber,
+          previousValues: { status: order.status },
+          newValues: { status: SalesOrderStatus.CANCELLED },
+          reason,
+          requestId: res.locals.requestId as string,
+        });
+        return tx.salesOrder.findUniqueOrThrow({ where: { id: order.id } });
+      }, { maxWait: 10000, timeout: 25000 });
+
+      return sendSuccess(res, cancelled, 'Unfulfilled sales order cancelled; active reservations released.');
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 salesRouter.get('/orders/:id/pdf', async (req, res, next) => {
   try {
     const so = await prisma.salesOrder.findFirst({
@@ -842,16 +1000,85 @@ salesRouter.post(
       const orgId = req.auth!.organizationId;
 
       const created = await prisma.$transaction(async (tx) => {
+        await lockSalesOrder(tx, body.salesOrderId, orgId);
         const so = await tx.salesOrder.findFirst({
           where: { id: body.salesOrderId, organizationId: orgId },
           include: { lines: true },
         });
         if (!so) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Sales order not found.');
+        const shippableStatuses: SalesOrderStatus[] = [
+          SalesOrderStatus.CONFIRMED,
+          SalesOrderStatus.PARTIALLY_DISPATCHED,
+        ];
+        if (!shippableStatuses.includes(so.status)) {
+          throw new AppError(409, ERROR_CODES.INVALID_STATE_TRANSITION, 'Only confirmed sales orders can be shipped.');
+        }
+
+        if (new Set(body.lines.map((line) => line.salesOrderLineId)).size !== body.lines.length) {
+          throw new AppError(422, ERROR_CODES.VALIDATION_ERROR, 'Each sales order line may appear only once per shipment.');
+        }
+
+        const activeDraft = await tx.shipment.findFirst({
+          where: {
+            organizationId: orgId,
+            salesOrderId: so.id,
+            fulfillmentId: body.fulfillmentId || null,
+            status: ShipmentStatus.DRAFT,
+          },
+          select: { shipmentNumber: true },
+        });
+        if (activeDraft) {
+          throw new AppError(409, ERROR_CODES.CONFLICT, `A draft shipment (${activeDraft.shipmentNumber}) already exists for this fulfillment.`);
+        }
+
+        if (body.fulfillmentId) {
+          const fulfillment = await tx.fulfillment.findFirst({
+            where: {
+              id: body.fulfillmentId,
+              organizationId: orgId,
+              salesOrderId: so.id,
+              status: FulfillmentStatus.PACKED,
+            },
+            include: { lines: true },
+          });
+          if (!fulfillment) {
+            throw new AppError(409, ERROR_CODES.INVALID_STATE_TRANSITION, 'Shipment requires a packed fulfillment for this sales order.');
+          }
+          for (const line of body.lines) {
+            const fulfillmentLine = fulfillment.lines.find((candidate) => candidate.salesOrderLineId === line.salesOrderLineId);
+            if (!fulfillmentLine || line.dispatchQuantity > Number(fulfillmentLine.packedQuantity)) {
+              throw new AppError(422, ERROR_CODES.EXCEEDS_REMAINING_QUANTITY, 'Shipment quantity cannot exceed the packed fulfillment quantity.');
+            }
+          }
+        }
+
+        const draftLines = await tx.shipmentLine.findMany({
+          where: { shipment: { organizationId: orgId, salesOrderId: so.id, status: ShipmentStatus.DRAFT } },
+          select: { salesOrderLineId: true, dispatchQuantity: true },
+        });
+        const draftBySalesOrderLine = new Map<string, number>();
+        for (const line of draftLines) {
+          draftBySalesOrderLine.set(
+            line.salesOrderLineId,
+            (draftBySalesOrderLine.get(line.salesOrderLineId) ?? 0) + Number(line.dispatchQuantity)
+          );
+        }
 
         const shipmentNumber = await nextDocumentNumber(tx, orgId, DOC_PREFIXES.SHIPMENT);
         const lineData = body.lines.map((l) => {
           const sol = so.lines.find((x) => x.id === l.salesOrderLineId);
           if (!sol) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Sales order line not found.');
+          const remaining =
+            Number(sol.orderedQuantity) -
+            Number(sol.dispatchedQuantity) -
+            (draftBySalesOrderLine.get(sol.id) ?? 0);
+          if (l.dispatchQuantity > remaining) {
+            throw new AppError(
+              422,
+              ERROR_CODES.EXCEEDS_REMAINING_QUANTITY,
+              `Shipment quantity exceeds the remaining quantity for ${sol.skuSnapshot}.`
+            );
+          }
           return {
             salesOrderLineId: sol.id,
             productId: sol.productId,
@@ -888,11 +1115,75 @@ salesRouter.post(
 );
 
 salesRouter.post(
+  '/shipments/:id/cancel',
+  requireRoles(UserRole.ERP_ADMIN, UserRole.WAREHOUSE_OPERATOR),
+  async (req, res, next) => {
+    try {
+      const { reason } = z.object({ reason: z.string().trim().min(5).max(500) }).parse(req.body);
+      const cancelled = await prisma.$transaction(async (tx) => {
+        const shipmentId = String(req.params.id);
+        const initial = await tx.shipment.findFirst({
+          where: { id: shipmentId, organizationId: req.auth!.organizationId },
+          select: { salesOrderId: true },
+        });
+        if (!initial) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Shipment not found.');
+        await lockSalesOrder(tx, initial.salesOrderId, req.auth!.organizationId);
+        const shipment = await tx.shipment.findFirst({
+          where: { id: shipmentId, organizationId: req.auth!.organizationId },
+        });
+        if (!shipment) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Shipment not found.');
+        if (shipment.status !== ShipmentStatus.DRAFT) {
+          throw new AppError(409, ERROR_CODES.INVALID_STATE_TRANSITION, 'Only an undispatched draft shipment can be cancelled.');
+        }
+
+        const updated = await tx.shipment.updateMany({
+          where: {
+            id: shipment.id,
+            organizationId: shipment.organizationId,
+            status: ShipmentStatus.DRAFT,
+            version: shipment.version,
+          },
+          data: { status: ShipmentStatus.CANCELLED, version: { increment: 1 } },
+        });
+        if (updated.count !== 1) {
+          throw new AppError(409, ERROR_CODES.CONFLICT, 'Shipment changed before cancellation could be completed.');
+        }
+        await recordAuditEvent(tx, {
+          organizationId: shipment.organizationId,
+          actorUserId: req.auth!.userId,
+          actorRole: req.auth!.role,
+          action: 'SHIPMENT_CANCELLED',
+          module: 'SALES',
+          entityType: 'Shipment',
+          entityId: shipment.id,
+          entityReference: shipment.shipmentNumber,
+          previousValues: { status: shipment.status },
+          newValues: { status: ShipmentStatus.CANCELLED },
+          reason,
+          requestId: res.locals.requestId as string,
+        });
+        return tx.shipment.findUniqueOrThrow({ where: { id: shipment.id }, include: { lines: true } });
+      }, { maxWait: 10000, timeout: 25000 });
+
+      return sendSuccess(res, cancelled, 'Draft shipment cancelled.');
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+salesRouter.post(
   '/shipments/:id/dispatch',
   requireRoles(UserRole.ERP_ADMIN, UserRole.WAREHOUSE_OPERATOR),
   async (req, res, next) => {
     try {
       const dispatched = await prisma.$transaction(async (tx) => {
+        const initial = await tx.shipment.findFirst({
+          where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
+          select: { salesOrderId: true },
+        });
+        if (!initial) throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Shipment not found.');
+        await lockSalesOrder(tx, initial.salesOrderId, req.auth!.organizationId);
         const shipment = await tx.shipment.findFirst({
           where: { id: String(req.params.id), organizationId: req.auth!.organizationId },
           include: { lines: { include: { salesOrderLine: true } }, salesOrder: true },

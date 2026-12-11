@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { AppShell } from '@/components/AppShell';
@@ -18,12 +18,15 @@ interface FulfillmentItem {
 
 export default function SalesFulfillmentPage() {
   const qc = useQueryClient();
+  const [processing, setProcessing] = useState<{ id: string; action: 'pick' | 'pack' | 'ship' } | null>(null);
   const { data: items = [] } = useQuery({
     queryKey: QUERY_KEYS.fulfillments,
     queryFn: () => apiFetch<FulfillmentItem[]>('/sales/fulfillments'),
   });
 
   async function completePicking(f: FulfillmentItem) {
+    if (processing) return;
+    setProcessing({ id: f.id, action: 'pick' });
     try {
       await apiFetch(`/sales/fulfillments/${f.id}/pick`, {
         method: 'POST',
@@ -35,10 +38,14 @@ export default function SalesFulfillmentPage() {
       toast.success('Picking completed.');
     } catch (err) {
       toast.error(err instanceof ApiClientError ? err.message : 'Picking failed.');
+    } finally {
+      setProcessing(null);
     }
   }
 
   async function packItems(f: FulfillmentItem) {
+    if (processing) return;
+    setProcessing({ id: f.id, action: 'pack' });
     try {
       await apiFetch(`/sales/fulfillments/${f.id}/pack`, {
         method: 'POST',
@@ -51,10 +58,14 @@ export default function SalesFulfillmentPage() {
       toast.success('Items packed.');
     } catch (err) {
       toast.error(err instanceof ApiClientError ? err.message : 'Packing failed.');
+    } finally {
+      setProcessing(null);
     }
   }
 
   async function createShipment(f: FulfillmentItem) {
+    if (processing) return;
+    setProcessing({ id: f.id, action: 'ship' });
     try {
       await apiFetch('/sales/shipments', {
         method: 'POST',
@@ -71,6 +82,8 @@ export default function SalesFulfillmentPage() {
       toast.success('Shipment draft created. Go to Shipments to dispatch.');
     } catch (err) {
       toast.error(err instanceof ApiClientError ? err.message : 'Failed to create shipment.');
+    } finally {
+      setProcessing(null);
     }
   }
 
@@ -89,9 +102,9 @@ export default function SalesFulfillmentPage() {
                 <td className="p-3">{f.warehouse.name}</td>
                 <td className="p-3"><StatusPill status={f.status} /></td>
                 <td className="p-3 space-x-2 text-xs">
-                  {f.status === 'PENDING' && <button onClick={() => completePicking(f)} className="text-[#24465F] font-semibold hover:underline">Complete Picking</button>}
-                  {f.status === 'PICKED' && <button onClick={() => packItems(f)} className="text-[#24465F] font-semibold hover:underline">Pack Items</button>}
-                  {f.status === 'PACKED' && <button onClick={() => createShipment(f)} className="text-[#287D64] font-semibold hover:underline">Create Shipment</button>}
+                  {f.status === 'PENDING' && <button disabled={Boolean(processing)} onClick={() => completePicking(f)} className="text-[#24465F] font-semibold hover:underline disabled:opacity-50">{processing?.id === f.id ? 'Completing Picking...' : 'Complete Picking'}</button>}
+                  {f.status === 'PICKED' && <button disabled={Boolean(processing)} onClick={() => packItems(f)} className="text-[#24465F] font-semibold hover:underline disabled:opacity-50">{processing?.id === f.id ? 'Packing Items...' : 'Pack Items'}</button>}
+                  {f.status === 'PACKED' && <button disabled={Boolean(processing)} onClick={() => createShipment(f)} className="text-[#287D64] font-semibold hover:underline disabled:opacity-50">{processing?.id === f.id ? 'Creating Shipment...' : 'Create Shipment'}</button>}
                 </td>
               </tr>
             ))}
